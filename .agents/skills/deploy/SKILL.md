@@ -70,6 +70,20 @@ Use `scripts/next_tag.py` to calculate tags; it ignores tags outside these forma
 
 8. Report the commit subject, tag, remote, and whether the push succeeded.
 
+## 版本号与更新日志（本仓库强制）
+
+发布前必须同步版本号与 `CHANGELOG.md`，与代码改动一起提交：
+
+```powershell
+python scripts\bump_version.py --part patch --note "本次更改说明"
+```
+
+- 默认升 patch；新增功能用 `--part minor`，不兼容改动用 `--part major`，指定版本用 `--set 1.2.3`。
+- 脚本会同步 `pyproject.toml` 的 `[project].version`（唯一来源）、`src/config.py` 的
+  `version`，并在 `CHANGELOG.md` 的 `## [Unreleased]` 下插入带日期的新版本记录。
+- 让计算的 tag 与 `pyproject.toml` 升级后的版本一致：`vX.Y.Z` 对上 `version = "X.Y.Z"`。
+- 也可以用 `pwsh scripts\release.ps1 -Note "..."` 一步完成升级、提交、打 tag 和推送。
+
 ## Guardrails
 
 - Never rewrite, move, or delete an existing tag as part of deployment.

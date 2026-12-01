@@ -30,8 +30,8 @@ def _disable_pyappify_update_check():
 install_androws()
 _disable_pyappify_update_check()
 
-version = "0.1.0"
-#不需要修改version, Github Action打包会自动修改
+version = "1.0.0"
+# 上传时由 scripts/bump_version.py 与 pyproject.toml 同步，打包时 PyAppify 也可能覆盖
 
 gui_config = {
     'type': 'qt',
