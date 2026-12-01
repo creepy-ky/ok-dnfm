@@ -1,0 +1,14 @@
+[project]
+name = "ok-dnfm"
+version = "0.1.0"
+description = "DNF 手游（地下城与勇士：起源）自动化助手，基于 ok-script"
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[project.optional-dependencies]
+# ok-script 3 provides the Qt UI through ok-pyside-minimal.
+qt = [
+    "ok-script[adb,default,ocr,qt]==3.0.0b3",
+    "openvino",
+    "opencv-python",
+]

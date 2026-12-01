@@ -1,0 +1,56 @@
+# DNF 手游助手 中文语言包（简体中文为源语言，这里保持恒等翻译）
+msgid ""
+msgstr ""
+"Project-Id-Version: ok-dnfm 0.1.0\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "切换-下个角色"
+msgstr "切换-下个角色"
+
+msgid "打开选角面板，切到下一个神秘商店可刷新的角色"
+msgstr "打开选角面板，切到下一个神秘商店可刷新的角色"
+
+msgid "批量-角色日常"
+msgstr "批量-角色日常"
+
+msgid "遍历所有神秘商店可刷新的角色，依次完成所选的日常任务"
+msgstr "遍历所有神秘商店可刷新的角色，依次完成所选的日常任务"
+
+msgid "商城-特别关注"
+msgstr "商城-特别关注"
+
+msgid "打开商城→特别关注，购买可购买的道具（灰色购买按钮视为今日已完成）"
+msgstr "打开商城→特别关注，购买可购买的道具（灰色购买按钮视为今日已完成）"
+
+msgid "世界-每日喊话"
+msgstr "世界-每日喊话"
+
+msgid "在世界频道喊话（喇叭次数用完即完成），完成后自动关掉聊天回城"
+msgstr "在世界频道喊话（喇叭次数用完即完成），完成后自动关掉聊天回城"
+
+msgid "邮件-角色邮件"
+msgstr "邮件-角色邮件"
+
+msgid "领取当前角色的角色邮件（0/101 视为已完成），完成后可选择自动回城"
+msgstr "领取当前角色的角色邮件（0/101 视为已完成），完成后可选择自动回城"
+
+msgid "刷新-神秘商店"
+msgstr "刷新-神秘商店"
+
+msgid "冒险→神秘商店，用掉每日免费刷新并购买可买道具，用完自动回城"
+msgstr "冒险→神秘商店，用掉每日免费刷新并购买可买道具，用完自动回城"
+
+msgid "分解-装备分解"
+msgstr "分解-装备分解"
+
+msgid "城镇→背包→分解→两层确认→获得道具→回城（演练模式下不会真的分解）"
+msgstr "城镇→背包→分解→两层确认→获得道具→回城（演练模式下不会真的分解）"
+
+msgid "Daily Tasks"
+msgstr "日常任务"
+
+msgid "Tasks to run for every refreshable character in 批量-角色日常"
+msgstr "批量-角色日常里每个角色要跑的日常任务"

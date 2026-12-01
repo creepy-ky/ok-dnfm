@@ -1,0 +1,56 @@
+# DNF Mobile Assistant English catalog
+msgid ""
+msgstr ""
+"Project-Id-Version: ok-dnfm 0.1.0\n"
+"Language: en_US\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "切换-下个角色"
+msgstr "Switch - Next Character"
+
+msgid "打开选角面板，切到下一个神秘商店可刷新的角色"
+msgstr "Open the character panel and switch to the next character whose mystic shop can be refreshed"
+
+msgid "批量-角色日常"
+msgstr "Batch - Character Dailies"
+
+msgid "遍历所有神秘商店可刷新的角色，依次完成所选的日常任务"
+msgstr "Find every character whose mystic shop can be refreshed and run the selected dailies on each of them"
+
+msgid "商城-特别关注"
+msgstr "Mall - Special Follow"
+
+msgid "打开商城→特别关注，购买可购买的道具（灰色购买按钮视为今日已完成）"
+msgstr "Open the mall, switch to Special Follow and buy what is available (a gray buy button means already done today)"
+
+msgid "世界-每日喊话"
+msgstr "World - Daily Shout"
+
+msgid "在世界频道喊话（喇叭次数用完即完成），完成后自动关掉聊天回城"
+msgstr "Shout in the world channel until the megaphone runs out, then close the chat and return to town"
+
+msgid "邮件-角色邮件"
+msgstr "Mail - Character Mail"
+
+msgid "领取当前角色的角色邮件（0/101 视为已完成），完成后可选择自动回城"
+msgstr "Claim the current character's mail (0/101 counts as done) and optionally return to town"
+
+msgid "刷新-神秘商店"
+msgstr "Mystic Shop - Refresh and Buy"
+
+msgid "冒险→神秘商店，用掉每日免费刷新并购买可买道具，用完自动回城"
+msgstr "Open Adventure -> Mystic Shop, spend the free refreshes, buy what is affordable and return to town"
+
+msgid "分解-装备分解"
+msgstr "Dismantle - Gear"
+
+msgid "城镇→背包→分解→两层确认→获得道具→回城（演练模式下不会真的分解）"
+msgstr "Town -> Backpack -> Dismantle -> two confirmations -> reward dialog -> back to town (dry run never dismantles)"
+
+msgid "Daily Tasks"
+msgstr "Daily Tasks"
+
+msgid "Tasks to run for every refreshable character in 批量-角色日常"
+msgstr "Dailies to run for every refreshable character in Batch - Character Dailies"

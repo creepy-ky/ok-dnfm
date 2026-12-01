@@ -1,0 +1,423 @@
+"""DNF 手游任务的公共基类。
+
+这里集中处理 MAA 版（MaaFramework）移植过来时反复用到的三件事：
+
+1. **坐标空间换算**：原项目的模板与 ROI 都以 1300x768 的窗口坐标为基准（顶部 40px 是
+   Androws 自己的工具栏），而 ok-script 拿到的帧是 1360x762 的游戏画面。本模块提供
+   :meth:`DnfBaseTask.box_maa` / :meth:`DnfBaseTask.click_maa` 做换算，任务代码里仍然写
+   原项目的 ROI，便于对照。
+2. **界面状态判断**：城镇 / 商城 / 「信息」面板 / 灰色遮罩弹窗，逻辑与 MAA 版一致。
+3. **回到城镇**：原 ``EnsureReturnToTown`` 的等价实现（点返回箭头 / 关键盘返回键 / 等动画）。
+"""
+
+import os
+import time
+
+import numpy as np
+from ok import og
+from ok.task.task import BaseTask
+from ok.util.logger import Logger
+
+from src.dnf import androws
+from src.dnf.androws import DISPLAY_ID
+
+logger = Logger.get_logger(__name__)
+
+#: 当前帧分辨率（Androws display 2）
+FRAME_WIDTH = 1360
+FRAME_HEIGHT = 762
+#: 原 MAA 项目的窗口坐标系（顶部 40 行为 Androws 工具栏）
+MAA_WIDTH = 1300
+MAA_HEIGHT = 768
+MAA_GAME_TOP = 40
+MAA_GAME_HEIGHT = MAA_HEIGHT - MAA_GAME_TOP
+
+
+class DnfBaseTask(BaseTask):
+    """所有 DNF 任务共用的基类。"""
+
+    #: 左上角标题栏里能认出来的界面（点左上角返回箭头退出）
+    PANEL_TITLES = ('神秘商店', '商城', '背包', '邮箱', '拍卖行', '图鉴', '成就')
+    #: 弹窗形态的界面（点右上角 X 退出）
+    PANEL_MODAL_TITLES = ('分解',)
+    #: 左上角返回箭头 ≈(24,28)
+    PANEL_BACK_XY = (0.018, 0.037)
+    #: 弹窗右上角 X ≈(1283,80)
+    PANEL_CLOSE_XY = (0.943, 0.105)
+    PANEL_TITLE_ROI = (0.0, 0.0, 0.28, 0.10)
+    PANEL_MODAL_TITLE_ROI = (0.30, 0.04, 0.42, 0.10)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.default_config.update({
+            'back to town after task': True,
+            'dry run': False,
+        })
+        self.config_description.update({
+            'back to town after task': '任务结束后自动返回城镇界面',
+            'dry run': '演练模式：只做识别与导航，不点击购买/分解/领取等会改变游戏数据的按钮',
+        })
+
+    def config_value(self, key, default=None):
+        """读当前配置值。
+
+        ok-script 把用户改过的值存在 ``self.config`` 里，``self.default_config`` 只是默认值；
+        读 ``default_config`` 会忽略 GUI 上的修改，所以统一走这里。
+        """
+        config = getattr(self, 'config', None)
+        if config is not None and key in config:
+            return config.get(key, default)
+        return self.default_config.get(key, default)
+
+    @property
+    def dry_run(self):
+        """是否为演练模式（不执行破坏性操作）。"""
+        return bool(self.config_value('dry run', False)) or os.environ.get('DNFM_DRY_RUN') == '1'
+
+    def frame_is_dark(self, threshold=25.0):
+        """画面是否还是黑的（Androws 省电模式/锁屏时几乎是纯黑，实测均值 2.6 / 12.4）。
+
+        阈值不能太大：分解弹窗、背包这类深色界面的平均亮度也有 30–60。
+        """
+        frame = self.frame
+        return frame is None or float(frame.mean()) < threshold
+
+    def ensure_awake(self, max_tries=3):
+        """把 Androws 的省电模式/锁屏唤醒。
+
+        显示器休眠后 ``screencap -d 2`` 抓到的是一张全黑图（实测均值 2.6），此时所有 OCR
+        与模板匹配都会失败。唤醒流程实测有效：``KEYCODE_WAKEUP`` 点亮 → 在「滑动关闭省电
+        模式」胶囊上向右滑（(545,614) → (1050,614)）解锁。
+        """
+        for attempt in range(max_tries):
+            if not self.frame_is_dark():
+                return True
+            self.log_info(f'画面是黑的（可能进了省电模式/锁屏），尝试唤醒（第 {attempt + 1} 次）')
+            self.press_key('KEYCODE_WAKEUP')
+            self.sleep(1.0)
+            self.refresh_frame()
+            if not self.frame_is_dark():
+                return True
+            self.swipe_relative(0.40, 0.806, 0.772, 0.806, duration=0.8, settle_time=1.5)
+            self.sleep(0.8)
+            self.refresh_frame()
+        return not self.frame_is_dark()
+
+    def ensure_game_ready(self, wait_seconds=20):
+        """确保 DNF 在前台，画面已唤醒，并且能抓到画面。"""
+        device_manager = self.executor.device_manager
+        if not device_manager.adb_check_in_front([androws.DNF_PACKAGE]):
+            self.log_info('DNF 手游不在前台，正在启动…')
+            self.adb_shell(f'am start -n {androws.DNF_ACTIVITY}')
+            self.sleep(3)
+        self.next_frame()
+        if not self.ensure_awake():
+            self.log_warning('唤醒屏幕失败，任务可能会因为画面全黑而失败')
+        for _ in range(max(wait_seconds, 1)):
+            frame = self.next_frame()
+            if frame is not None:
+                height, width = frame.shape[:2]
+                if (width, height) == (FRAME_WIDTH, FRAME_HEIGHT):
+                    return True
+                raise Exception(f'游戏分辨率是 {width}x{height}，本工具只支持 '
+                                f'{FRAME_WIDTH}x{FRAME_HEIGHT}，请在 Androws 设置中恢复默认分辨率')
+            self.sleep(1)
+        raise Exception('抓取游戏画面失败，请确认 Androws 模拟器已启动且 DNF 手游正在运行')
+
+    # ------------------------------------------------------------------ 坐标换算
+    @staticmethod
+    def _rel_maa(box):
+        """把 MAA 窗口坐标 (x, y, w, h) 换算成 1360x762 帧上的相对比例。"""
+        x, y, w, h = box
+        y = max(y - MAA_GAME_TOP, 0)
+        return (x / MAA_WIDTH, y / MAA_GAME_HEIGHT, w / MAA_WIDTH, h / MAA_GAME_HEIGHT)
+
+    def box_maa(self, x, y, w, h, name=None, pad=0.0):
+        """用 MAA 的 ROI 坐标定义搜索区域。
+
+        :param pad: 额外外扩的比例（0.02 表示四周各外扩 2% 画面尺寸）。
+            原项目的 ROI 常常刚好卡住模板边缘，导致 ok-script 的搜索区域把模板裁掉一半，
+            匹配分数被压低，因此移植时按需外扩。
+        """
+        rel_x, rel_y, rel_w, rel_h = self._rel_maa((x, y, w, h))
+        if pad:
+            rel_x = max(rel_x - pad, 0.0)
+            rel_y = max(rel_y - pad, 0.0)
+            rel_w = min(rel_w + 2 * pad, 1.0 - rel_x)
+            rel_h = min(rel_h + 2 * pad, 1.0 - rel_y)
+        # 原项目的 ROI 有的贴到画面最右侧（如 [900,600,450,160]），换算后会超出 1.0，
+        # 这里统一夹紧，避免 box_of_screen 抛出 width/height 非法的异常。
+        rel_x = min(max(rel_x, 0.0), 0.98)
+        rel_y = min(max(rel_y, 0.0), 0.98)
+        rel_w = max(min(rel_w, 1.0 - rel_x), 0.01)
+        rel_h = max(min(rel_h, 1.0 - rel_y), 0.01)
+        return self.box_of_screen(rel_x, rel_y, width=rel_w, height=rel_h, name=name)
+
+    def click_maa(self, x, y, after_sleep=0.5):
+        """点击 MAA 窗口坐标 (x, y) 对应的位置。"""
+        rel_x = x / MAA_WIDTH
+        rel_y = max(y - MAA_GAME_TOP, 0) / MAA_GAME_HEIGHT
+        self.click_relative(rel_x, rel_y, after_sleep=after_sleep)
+
+    def ocr_roi(self, roi, match=None, log=False):
+        """按 ``(x, y, 宽, 高)`` 相对比例做 OCR（ok 的 ocr 第 3/4 个参数是终点坐标）。"""
+        x, y, width, height = roi
+        return self.ocr(x, y, x + width, y + height, match=match, log=log)
+
+    def press_key(self, keycode):
+        """直接给 Androws 发一个 Android keyevent。
+
+        注意：不要用 ok 的 ``self.send_key()``——它只接受「设置」里配置的游戏热键名，
+        传 ``KEYCODE_ENTER`` 这类原始键码会抛 ``HotkeyConfigException``。
+        """
+        if not keycode.startswith('KEYCODE_'):
+            keycode = f'KEYCODE_{keycode}'
+        self.adb_shell(f'input -d {DISPLAY_ID} keyevent {keycode}')
+
+    def press_enter(self):
+        """按回车：提交并收起安卓输入法（聊天输入后必须走这一步）。"""
+        self.press_key('KEYCODE_ENTER')
+
+    def press_back(self):
+        """按返回键。"""
+        self.press_key('KEYCODE_BACK')
+
+    def box_rel(self, roi, name=None, pad=0.0):
+        """用相对比例 (x, y, w, h) 定义搜索区域。
+
+        ok-script 的 ``box_of_screen(x, y, to_x, to_y)`` 第 3、4 个参数是**终点**而不是宽高，
+        这里统一封装成 (x, y, 宽, 高) 的写法，避免传错。
+        """
+        x, y, w, h = roi
+        if pad:
+            x = max(x - pad, 0.0)
+            y = max(y - pad, 0.0)
+            w = min(w + 2 * pad, 1.0 - x)
+            h = min(h + 2 * pad, 1.0 - y)
+        return self.box_of_screen(x, y, width=w, height=h, name=name)
+
+    # ------------------------------------------------------------------ 帧与设备
+    def refresh_frame(self):
+        """抓一帧并检查分辨率与游戏是否在前台。"""
+        frame = self.next_frame()
+        if frame is None:
+            raise Exception('抓取游戏画面失败，请确认 Androws 模拟器已启动且 DNF 手游正在运行')
+        height, width = frame.shape[:2]
+        if (width, height) != (FRAME_WIDTH, FRAME_HEIGHT):
+            raise Exception(f'游戏分辨率是 {width}x{height}，本工具只支持 {FRAME_WIDTH}x{FRAME_HEIGHT}，'
+                            f'请在 Androws 设置中恢复默认分辨率')
+        return frame
+
+    # ------------------------------------------------------------------ 界面判断
+    def find_tpl(self, name, box=None, threshold=0.0, use_gray_scale=False):
+        """按 ok-script 的模板匹配找一个模板，返回 Box 或 None。"""
+        return self.find_one(name, box=box, threshold=threshold, use_gray_scale=use_gray_scale)
+
+    def tap_tpl(self, name, box=None, threshold=0.0, after_sleep=0.8, relative_x=0.5, relative_y=0.5):
+        """找到模板并点击，返回是否成功。"""
+        found = self.find_tpl(name, box=box, threshold=threshold)
+        if found is None:
+            return False
+        self.click_box(found, relative_x=relative_x, relative_y=relative_y, after_sleep=after_sleep)
+        return True
+
+    def ocr_match(self, match, box=None, threshold=0):
+        """OCR 并在结果里找匹配项，返回第一个 Box 或 None。"""
+        found = self.ocr(box=box, match=match, threshold=threshold)
+        return found[0] if found else None
+
+    def is_town(self):
+        """是否为城镇主界面（对齐 MAA 版 _is_town_ui，阈值按 1360x762 实机得分调整）。"""
+        if self.find_tpl('mall_back', box=self.box_maa(0, 0, 360, 160), threshold=0.55):
+            return False
+        if self.find_tpl('mystic_back', box=self.box_maa(0, 0, 286, 138), threshold=0.78):
+            return False
+        if self.find_tpl('chat_close', box=self.box_maa(400, 0, 400, 240), threshold=0.55):
+            return False
+        # 城镇右下固定有「冒险」「背包」两个按钮，同时命中基本可以确定在城镇
+        adventure = self.find_tpl('adventure_entry', box=self.box_maa(1000, 520, 300, 240, pad=0.02),
+                                  threshold=0.85)
+        backpack = self.find_tpl('backpack_btn', box=self.box_maa(900, 600, 450, 160, pad=0.02),
+                                 threshold=0.80)
+        if adventure is not None and backpack is not None:
+            return True
+        if self.find_tpl('select_char_btn', box=self.box_maa(0, 0, 220, 220, pad=0.02), threshold=0.55):
+            return True
+        if self.ocr_match('选角', box=self.box_maa(0, 0, 240, 220)):
+            return True
+        if self.ocr_match('背包', box=self.box_maa(900, 600, 460, 168)):
+            return True
+        return False
+
+    def wait_town_ready(self, timeout=25.0):
+        """等城镇界面**真正渲染完成**再开始干活。
+
+        切换角色后会出现一段「城镇骨架但按钮还没出来」的过渡帧，此时 OCR 找不到
+        「商城」「冒险」，直接跑任务就会报「没找到城镇的商城入口」。
+        """
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            self.refresh_frame()
+            if not self.is_town():
+                self.sleep(0.5)
+                continue
+            mall = self.ocr_match('商城', box=self.box_rel((0.45, 0.0, 0.55, 0.14)))
+            adventure = self.ocr_match('冒险', box=self.box_rel((0.72, 0.84, 0.28, 0.16)))
+            if mall is not None and adventure is not None:
+                self.sleep(0.8)
+                return True
+            self.sleep(0.5)
+        self.log_warning('等待城镇界面渲染超时')
+        return False
+
+    def is_char_info_panel(self):
+        """「信息」面板是否打开（左上角误点会打开它，且它不响应返回键）。"""
+        box = self.box_maa(0, 0, MAA_WIDTH, MAA_HEIGHT)
+        for text in ('信息', '基础属性', '特殊属性值', '套装效果'):
+            if self.ocr_match(text, box=box):
+                return True
+        return False
+
+    def dismiss_char_info_panel(self):
+        if not self.is_char_info_panel():
+            return False
+        self.log_info('关闭「信息」面板')
+        self.click_relative(0.956, 0.123, after_sleep=0.6)
+        return True
+
+    def is_event_modal(self):
+        """灰色半透明遮罩弹窗（对齐 MAA 版灰度检测）。"""
+        frame = self.frame
+        if frame is None:
+            return False
+        height, width = frame.shape[:2]
+        gray = frame.mean(axis=2)
+        left = gray[:, int(width * 0.01):max(int(width * 0.07), int(width * 0.01) + 1)]
+        center = gray[int(height * 0.30):int(height * 0.70), int(width * 0.32):int(width * 0.68)]
+        if left.size == 0 or center.size == 0:
+            return False
+        return float(left.mean()) < 75 and float(center.mean()) > 130 and float(center.mean() - left.mean()) > 70
+
+    def dismiss_event_modal(self):
+        """点一下弹窗外面把它关掉。"""
+        if not self.is_event_modal():
+            return False
+        self.click_relative(0.5, 0.5, after_sleep=0.8)
+        return True
+
+    def close_overlays(self, max_tries=3):
+        """关掉可能挡住操作的「信息」面板与弹窗。"""
+        for _ in range(max_tries):
+            if self.dismiss_char_info_panel():
+                continue
+            if self.dismiss_event_modal():
+                continue
+            return False
+        return True
+
+    # ------------------------------------------------------------------ 返回城镇
+    def is_char_panel(self):
+        """「挑战进度」选角面板是否打开（返回键关不掉它，必须点右上角 X）。"""
+        if self.ocr_match('挑战进度', box=self.box_rel((0.30, 0.05, 0.42, 0.10))) is not None:
+            return True
+        return self.ocr_match('开始游戏', box=self.box_rel((0.72, 0.84, 0.24, 0.14))) is not None
+
+    def close_char_panel(self):
+        """关掉「挑战进度」面板（点右上角 X ≈(1280,80)）。"""
+        if not self.is_char_panel():
+            return False
+        self.log_info('关闭「挑战进度」面板')
+        self.click_relative(0.941, 0.105, after_sleep=1.0)
+        return True
+
+    def current_panel_title(self):
+        """读标题判断停在哪个界面，返回界面名；城镇/无法识别时返回 None。
+
+        原来 ``ensure_return_to_town`` 直接拿 ``mall_back`` 模板去点左上角，在城镇里会误匹配
+        到角色头像附近，点到 (61,28) 打开「角色信息」面板。改成「先认标题、再点该界面的
+        返回位置」就不会乱点。
+        """
+        # 弹窗盖在别的界面上，先认弹窗标题，否则会被底下的「背包」标题骗到
+        text = ''.join(box.name for box in self.ocr(box=self.box_rel(self.PANEL_MODAL_TITLE_ROI)))
+        for title in self.PANEL_MODAL_TITLES:
+            if title in text:
+                return title
+        text = ''.join(box.name for box in self.ocr(box=self.box_rel(self.PANEL_TITLE_ROI)))
+        for title in self.PANEL_TITLES:
+            if title in text:
+                return title
+        return None
+
+    def close_panel(self):
+        """按标题关掉当前界面（商城/背包/分解/邮箱/神秘商店…），返回是否做了关闭动作。"""
+        title = self.current_panel_title()
+        if title is None:
+            return False
+        x, y = self.PANEL_CLOSE_XY if title in self.PANEL_MODAL_TITLES else self.PANEL_BACK_XY
+        self.log_info(f'关闭「{title}」界面 @({round(x * FRAME_WIDTH)}, {round(y * FRAME_HEIGHT)})')
+        self.click_relative(x, y, after_sleep=0.9)
+        return True
+
+    def ensure_return_to_town(self, max_tries=5):
+        """离开商城 / 背包 / 邮件 / 聊天等界面，直到看见城镇主界面。"""
+        for attempt in range(max_tries):
+            self.refresh_frame()
+            if self.frame_is_dark():
+                # 跑到一半显示器休眠了，先唤醒再继续判断
+                self.ensure_awake()
+                self.refresh_frame()
+            if self.is_town():
+                return True
+            if self.close_char_panel():
+                continue
+            if self.dismiss_char_info_panel():
+                self.sleep(0.6)
+                continue
+            if self.close_panel():
+                continue
+            if attempt % 2 == 0:
+                self.sleep(0.5)
+            else:
+                self.log_debug('按返回键退出当前界面')
+                self.press_back()
+                self.sleep(0.7)
+        self.refresh_frame()
+        return self.is_town()
+
+    # ------------------------------------------------------------------ 任务收尾
+    def run_child_task(self, task_class):
+        """跑同一个进程里的另一个任务，并返回它自己的结果。
+
+        ``BaseTask.run_task_by_class`` 只转调 ``task.run()``、把返回值丢了，导致批量任务
+        无法区分「任务成功但没事可做」和「任务失败」，所以这里自己实现一遍。
+        """
+        task = self.get_task_by_class(task_class)
+        if task is None:
+            raise RuntimeError(f'任务未注册：{getattr(task_class, "__name__", task_class)}')
+        old_info = getattr(task, 'info', None)
+        task.info = self.info
+        try:
+            return bool(task.run())
+        finally:
+            task.info = old_info
+
+    def finish(self):
+        """任务内统一的收尾：按配置回到城镇。"""
+        if self.config_value('back to town after task', True):
+            if not self.ensure_return_to_town(3):
+                self.log_warning('任务结束但没回到城镇界面')
+
+
+def app_globals():
+    """ok-script 的全局单例（src/globals.py 的 Globals）。"""
+    return og.my_app
+
+
+def bgr_median(frame, box):
+    """取一个区域的像素中位数，用于简单的颜色判断。"""
+    if frame is None or box is None:
+        return None
+    region = frame[box.y:box.y + box.height, box.x:box.x + box.width]
+    if region.size == 0:
+        return None
+    return np.median(region.reshape(-1, region.shape[-1] if region.ndim == 3 else 1), axis=0)

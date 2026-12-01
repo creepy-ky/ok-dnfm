@@ -1,0 +1,12 @@
+name: "ok-dnfm"
+icon: "icons/icon.png"
+website: "https://github.com/ok-oldking/ok-script"
+keep_releases: 5
+profiles:
+  - name: "release"
+    main_script: "main.py"
+    requires_python: "3.12"
+    requirements: "requirements.txt"
+    pip_args: "--no-deps"
+    use_pythonw: true
+    show_add_defender: true
