@@ -10,25 +10,26 @@ import sys
 import cv2
 import numpy as np
 
-ADB_PORT = "5038"
-DISPLAY_ID = "2"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from src.dnf.androws import DEFAULT_ADB_PORT, adb_path, discover_port  # noqa: E402
+
+DISPLAY_ID = "2"
 PROBE = os.path.join(ROOT, ".probe")
 MAA_IMAGE = r"D:\WorkSpace\MAA-DNFm\resource\base\image"
 SCALE = 1360 / 1300
 
 
 def find_adb():
-    cands = []
-    for pat in (r"D:\Program Files\Tencent\Androws\Application\*\adb.exe",
-                r"D:\Program Files\Tencent\Androws\AndrowsData\Component\Androws-*\adb.exe"):
-        cands.extend(glob.glob(pat))
-    cands.sort(key=lambda p: os.path.getmtime(p), reverse=True)
-    return cands[0] if cands else "adb"
+    try:
+        return adb_path()
+    except FileNotFoundError:
+        return "adb"
 
 
-def shot(adb):
-    out = subprocess.run([adb, "-P", ADB_PORT, "-s", "emulator-5554", "exec-out",
+def shot(adb, port):
+    out = subprocess.run([adb, "-P", str(port), "-s", "emulator-5554", "exec-out",
                           f"screencap -p -d {DISPLAY_ID}"],
                          capture_output=True, check=True)
     img = cv2.imdecode(np.frombuffer(out.stdout, np.uint8), cv2.IMREAD_COLOR)
@@ -38,8 +39,10 @@ def shot(adb):
 def main():
     os.makedirs(PROBE, exist_ok=True)
     adb = find_adb()
+    port = discover_port() or DEFAULT_ADB_PORT
     print("adb =", adb)
-    img = shot(adb)
+    print("port =", port)
+    img = shot(adb, port)
     print("frame shape", None if img is None else img.shape)
     if img is None:
         return 1

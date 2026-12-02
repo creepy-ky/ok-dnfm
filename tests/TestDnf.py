@@ -124,6 +124,23 @@ class TestDailyState(unittest.TestCase):
         with mock.patch.object(daily_state, '_today', return_value='2026-12-02'):
             self.assertFalse(daily_state.is_done('shop', index=1))
 
+    def test_progress_rows_for_gui(self):
+        # 「角色进度」页面：✓ 完成 / ✗ 失败或跳过 / — 没跑过，当前角色带 current 标记
+        daily_state.set_current_index(1)
+        daily_state.mark_done('shop', '完成')
+        daily_state.mark_skipped('mail', '任务未成功完成')
+        rows = daily_state.progress_rows()
+        self.assertEqual(2, len(rows))
+        first, second = rows
+        self.assertEqual('01.清浅酒洗涟漪', first['name'])
+        self.assertEqual(['✓', '—', '✗', '—', '—'], first['marks'])
+        self.assertEqual(1, first['done'])
+        self.assertEqual(5, first['total'])
+        self.assertTrue(first['current'])
+        self.assertEqual('任务未成功完成', first['reasons'][2])
+        self.assertEqual(['—', '—', '—', '—', '—'], second['marks'])
+        self.assertFalse(second['current'])
+
 
 class TestPerCharacterDailyChoices(unittest.TestCase):
     """批量-角色日常按角色勾选日常的选择逻辑。"""
@@ -135,13 +152,6 @@ class TestPerCharacterDailyChoices(unittest.TestCase):
         task = dnf_char.DnfBatchDailyTask.__new__(dnf_char.DnfBatchDailyTask)
         task.default_config = {}
         task.config = config
-        task.get_global_config = lambda name: {
-            'Shop Special Follow': False,
-            'World Daily Shout': False,
-            'Mail Claim': True,
-            'Mystic Shop': True,
-            'Dismantle Gear': False,
-        }
         return task
 
     def test_checked_items_filter_tasks(self):
@@ -149,16 +159,82 @@ class TestPerCharacterDailyChoices(unittest.TestCase):
         labels = [label for label, _option, _class, _kind in task.daily_choices_for(3)]
         self.assertEqual(['邮件', '分解'], labels)
 
-    def test_missing_key_falls_back_to_global_option(self):
+    def test_missing_key_means_all_five(self):
+        # 「设置」里已经没有全局日常勾选了，没有独立配置的角色按五项全开处理
         task = self._make_task({})
         labels = [label for label, _option, _class, _kind in task.daily_choices_for(5)]
-        self.assertEqual(['邮件', '神秘'], labels)
+        self.assertEqual(['商城', '喊话', '邮件', '神秘', '分解'], labels)
         labels = [label for label, _option, _class, _kind in task.daily_choices_for(None)]
-        self.assertEqual(['邮件', '神秘'], labels)
+        self.assertEqual(['商城', '喊话', '邮件', '神秘', '分解'], labels)
+
+    def test_default_config_has_no_max_characters(self):
+        # 「批量-角色日常」不再限制单次处理数量，配置里也不该再出现 max characters
+        from src.tasks import dnf_char
+
+        task = object.__new__(dnf_char.DnfBatchDailyTask)
+        task.default_config = {}
+        task.config_description = {}
+        task.config_type = {}
+        task.config = {}
+        with mock.patch.object(dnf_char.DnfBatchDailyTask, 'sync_character_configs', lambda self: None), \
+                mock.patch('ok.task.task.BaseTask.__init__', lambda self, *a, **k: None):
+            dnf_char.DnfBatchDailyTask.__init__(task)
+        self.assertNotIn('max characters', task.default_config)
 
     def test_empty_selection_returns_nothing(self):
         task = self._make_task({daily_state.format_character(7): []})
         self.assertEqual([], task.daily_choices_for(7))
+
+
+class TestStopSignal(unittest.TestCase):
+    """GUI 停止按钮（task.disable()）与进程退出（exit_event）都要能被任务感知。"""
+
+    @staticmethod
+    def _make_task(enabled=True, exit_set=False):
+        import threading
+
+        from src.tasks.DnfBaseTask import DnfBaseTask
+
+        event = threading.Event()
+        if exit_set:
+            event.set()
+
+        class _Task(DnfBaseTask):
+            # BaseTask.executor 是只读 property，这里用类属性覆盖掉好塞假 executor
+            executor = mock.Mock(exit_event=event)
+
+        task = object.__new__(_Task)
+        task._enabled_when_started = None
+        task._enabled = enabled
+        return task
+
+    def test_running_task_is_not_stopped(self):
+        task = self._make_task(enabled=True)
+        self.assertFalse(task.stop_requested())
+
+    def test_disabled_task_is_stopped(self):
+        task = self._make_task(enabled=True)
+        self.assertFalse(task.stop_requested())  # 第一次调用只记录初始状态
+        task._enabled = False  # GUI 点停止 → executor.stop_current_task() → task.disable()
+        self.assertTrue(task.stop_requested())
+
+    def test_exit_event_stops_task(self):
+        task = self._make_task(enabled=True, exit_set=True)
+        self.assertTrue(task.stop_requested())
+
+    def test_command_line_run_is_not_treated_as_stopped(self):
+        # 命令行 run_task 不会经过 enable()，_enabled 本来就是 False
+        task = self._make_task(enabled=False)
+        self.assertFalse(task.stop_requested())
+        self.assertFalse(task.stop_requested())
+
+    def test_check_stop_raises_framework_exception(self):
+        from ok.task.exceptions import TaskDisabledException
+
+        task = self._make_task(enabled=True, exit_set=True)
+        task.log_info = lambda *a, **k: None
+        with self.assertRaises(TaskDisabledException):
+            task.check_stop()
 
 
 class TestI18n(unittest.TestCase):

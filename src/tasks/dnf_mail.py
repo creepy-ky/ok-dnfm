@@ -177,17 +177,18 @@ class DnfMailClaimTask(DnfBaseTask):
             return False
         claimed = False
         for attempt in range(3):
+            self.check_stop()
             self.refresh_frame()
             if self.char_mail_is_empty():
                 daily_state.mark_done('mail', 'empty_mid_retry')
                 return True
             if not self.click_claim_all():
                 self.log_warning(f'第 {attempt + 1} 次点「领取全部物品」失败')
-                time.sleep(0.5)
+                self.sleep(0.5)
                 continue
             claimed = True
             for _ in range(6):
-                time.sleep(0.4)
+                self.sleep(0.4)
                 self.refresh_frame()
                 if self.click_claim_confirm():
                     continue
@@ -216,6 +217,7 @@ class DnfMailClaimTask(DnfBaseTask):
 
     def run(self):
         self.ensure_game_ready()
+        self.check_stop()
         if not self.is_town():
             self.ensure_return_to_town(3)
         if not self.open_mailbox():

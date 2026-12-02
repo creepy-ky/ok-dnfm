@@ -239,6 +239,7 @@ class DnfWorldDailyShoutTask(DnfBaseTask):
     # ------------------------------------------------------------------ 主流程
     def run(self):
         self.ensure_game_ready()
+        self.check_stop()
         if not self.is_town():
             self.ensure_return_to_town(3)
         if not self.open_chat():

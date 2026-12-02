@@ -220,3 +220,42 @@ def parse_mail_count(text):
         return None
     match = re.search(r'(\d+)\s*/\s*101', text.replace(' ', ''))
     return int(match.group(1)) if match else None
+
+
+# ---------------------------------------------------------------------- GUI 视图数据
+def progress_rows():
+    """「角色进度」页面用的数据：名单里每个角色一行，带今日五项完成情况。
+
+    每行的 ``marks`` 里 ✓ 已完成、✗ 失败/跳过、— 今天还没跑过。
+    """
+    roster = load_roster()
+    if not isinstance(roster, list):
+        return []
+    state = load_state()
+    chars = state['chars'] if isinstance(state.get('chars'), dict) else {}
+    current = state.get('current')
+    rows = []
+    for character in roster:
+        index = int(character.get('index') or 0)
+        entry = chars.get(str(index)) or {}
+        marks = []
+        reasons = []
+        for kind in KINDS:
+            value = entry.get(kind)
+            if value is True:
+                marks.append('✓')
+            elif value is False:
+                marks.append('✗')
+            else:
+                marks.append('—')
+            reasons.append(entry.get(f'{kind}_reason'))
+        rows.append({
+            'index': index,
+            'name': format_character(index, character.get('name')),
+            'marks': marks,
+            'reasons': reasons,
+            'done': sum(1 for kind in KINDS if entry.get(kind) is True),
+            'total': len(KINDS),
+            'current': current is not None and int(current) == index,
+        })
+    return rows

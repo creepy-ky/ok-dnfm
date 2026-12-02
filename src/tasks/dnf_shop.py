@@ -184,6 +184,7 @@ class DnfShopSpecialFollowTask(DnfBaseTask):
     # ------------------------------------------------------------------ 主流程
     def run(self):
         self.ensure_game_ready()
+        self.check_stop()
         if not self.ensure_mall_open():
             daily_state.mark_skipped('shop', '未能进入商城')
             return False

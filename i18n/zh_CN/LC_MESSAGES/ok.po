@@ -49,8 +49,17 @@ msgstr "分解-装备分解"
 msgid "城镇→背包→分解→两层确认→获得道具→回城（演练模式下不会真的分解）"
 msgstr "城镇→背包→分解→两层确认→获得道具→回城（演练模式下不会真的分解）"
 
-msgid "Daily Tasks"
-msgstr "日常任务"
+msgid "角色进度"
+msgstr "角色进度"
 
-msgid "Tasks to run for every refreshable character in 批量-角色日常"
-msgstr "批量-角色日常里每个角色要跑的日常任务"
+msgid "今日角色进度"
+msgstr "今日角色进度"
+
+msgid "刷新"
+msgstr "刷新"
+
+msgid "打开进度表"
+msgstr "打开进度表"
+
+msgid "✓ 已完成 · ✗ 失败或跳过 · — 今天还没跑 · 点「刷新」重新读取"
+msgstr "✓ 已完成 · ✗ 失败或跳过 · — 今天还没跑 · 点「刷新」重新读取"

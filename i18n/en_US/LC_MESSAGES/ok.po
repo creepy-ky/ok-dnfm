@@ -49,8 +49,17 @@ msgstr "Dismantle - Gear"
 msgid "城镇→背包→分解→两层确认→获得道具→回城（演练模式下不会真的分解）"
 msgstr "Town -> Backpack -> Dismantle -> two confirmations -> reward dialog -> back to town (dry run never dismantles)"
 
-msgid "Daily Tasks"
-msgstr "Daily Tasks"
+msgid "角色进度"
+msgstr "Character Progress"
 
-msgid "Tasks to run for every refreshable character in 批量-角色日常"
-msgstr "Dailies to run for every refreshable character in Batch - Character Dailies"
+msgid "今日角色进度"
+msgstr "Today's Character Progress"
+
+msgid "刷新"
+msgstr "Refresh"
+
+msgid "打开进度表"
+msgstr "Open Progress File"
+
+msgid "✓ 已完成 · ✗ 失败或跳过 · — 今天还没跑 · 点「刷新」重新读取"
+msgstr "✓ done · ✗ failed or skipped · — not run yet · click Refresh to reload"

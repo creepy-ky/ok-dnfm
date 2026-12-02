@@ -20,6 +20,7 @@ import re
 
 import numpy as np
 from ok import Icon
+from ok.task.exceptions import TaskDisabledException
 
 from src.dnf import daily_state
 from src.tasks.DnfBaseTask import DnfBaseTask
@@ -247,6 +248,7 @@ class DnfSwitchCharacterTask(DnfBaseTask):
         while waited < timeout:
             self.sleep(1.0)
             waited += 1.0
+            self.check_stop()
             self.refresh_frame()
             if self.is_town():
                 self.log_info(f'已进入城镇（等待 {waited:.0f}s）')
@@ -278,6 +280,7 @@ class DnfSwitchCharacterTask(DnfBaseTask):
         excluded = {key for key in (exclude or ()) if key != ''}
         previous = None
         for step in range(max_scrolls + 1):
+            self.check_stop()
             self.refresh_frame()
             rows = self.scan_rows()
             self.log_info(f'第 {step + 1} 屏识别到 {len(rows)} 行：'
@@ -337,9 +340,6 @@ class DnfBatchDailyTask(DnfSwitchCharacterTask):
         self.name = '批量-角色日常'
         self.description = '遍历所有神秘商店可刷新的角色，按每个角色自己的勾选依次完成日常任务'
         self.icon = Icon.APPLICATION
-        self.default_config.update({
-            'max characters': 20,
-        })
         self.sync_character_configs()
 
     # ------------------------------------------------------------------ 每个角色的勾选
@@ -358,40 +358,29 @@ class DnfBatchDailyTask(DnfSwitchCharacterTask):
                 self.config_description.pop(key, None)
         for key in wanted:
             if key not in self.default_config:
-                # 新角色默认五项全开；「设置 → Daily Tasks」只在角色没有独立勾选项时兜底，
-                # 不要把全局的勾选状态灌进每个角色的行里（否则会出现「明明全开却少一项」）。
+                # 新角色默认五项全开；勾选完全由每个角色自己那一行决定
                 self.default_config[key] = list(DAILY_LABELS)
                 self.config_type[key] = {'type': 'multi_selection', 'options': list(DAILY_LABELS)}
                 self.config_description[key] = '全不勾=跳过该角色'
 
-    def global_default_labels(self):
-        """「Daily Tasks」全局配置里的勾选，作为新角色/未匹配角色的默认值。"""
-        try:
-            chosen = self.global_daily_choices()
-        except Exception:  # 任务还没接上 executor 时（构造阶段）拿不到全局配置
-            return list(DAILY_LABELS)
-        return [label for label, _option, _class, _kind in chosen]
+    def all_daily_choices(self):
+        """五项全开，用于角色没有单独勾选行时的兜底。"""
+        return [(label, option, task_class, kind) for label, option, module, class_name, kind in DAILY_CHOICES
+                if (task_class := self._task_class(module, class_name))]
 
     def daily_choices_for(self, index):
         """返回该角色勾选中的 ``(勾选名, 选项名, 任务类, 进度表类型)`` 列表。
 
-        名单里没有这个角色、或它没有单独的勾选项时，退回「Daily Tasks」全局默认。
+        名单里没有这个角色、或它没有单独的勾选项时，按「五项全开」处理。
         """
-        if index is not None:
-            key = daily_state.format_character(index)
-            selected = self.config_value(key, None)
-            if selected is None:
-                selected = self.default_config.get(key)
-            if isinstance(selected, list):
-                return [(label, option, task_class, kind) for label, option, module, class_name, kind in DAILY_CHOICES
-                        if label in selected and (task_class := self._task_class(module, class_name))]
-        return self.global_daily_choices()
-
-    def global_daily_choices(self):
-        """「Daily Tasks」全局配置：只给没有单独勾选的角色兜底。"""
-        selected = self.get_global_config('Daily Tasks') or {}
+        key = daily_state.format_character(index) if index is not None else None
+        selected = self.config_value(key, None) if key else None
+        if not isinstance(selected, list) and key:
+            selected = self.default_config.get(key)
+        if not isinstance(selected, list):
+            return self.all_daily_choices()
         return [(label, option, task_class, kind) for label, option, module, class_name, kind in DAILY_CHOICES
-                if selected.get(option) is not False and (task_class := self._task_class(module, class_name))]
+                if label in selected and (task_class := self._task_class(module, class_name))]
 
     @staticmethod
     def _task_class(module_name, class_name):
@@ -412,6 +401,7 @@ class DnfBatchDailyTask(DnfSwitchCharacterTask):
             if self.dry_run:
                 os.environ['DNFM_DRY_RUN'] = '1'
             for label, _option, task_class, kind in choices:
+                self.check_stop()
                 self.log_info(f'--- 运行 {label}：{task_class.__name__} ---')
                 try:
                     if self.run_child_task(task_class):
@@ -420,6 +410,9 @@ class DnfBatchDailyTask(DnfSwitchCharacterTask):
                         # 任务自己判定「没做成功」（例如没找到背包入口），不能算完成
                         self.log_warning(f'{label}（{task_class.__name__}）没有成功完成')
                         daily_state.mark_skipped(kind, '任务未成功完成', index=index)
+                except TaskDisabledException:
+                    # 用户点了停止：原样往上抛，不能被「单个任务失败」的兜底吞掉
+                    raise
                 except Exception as error:
                     self.log_error(f'{label}（{task_class.__name__}）失败：{error}')
                     daily_state.mark_skipped(kind, f'失败：{error}', index=index)
@@ -433,14 +426,16 @@ class DnfBatchDailyTask(DnfSwitchCharacterTask):
 
     def run(self):
         self.ensure_game_ready()
-        limit = int(self.config_value('max characters', 20) or 20)
         processed = 0
         excluded = set()
-        # 跳过（没勾选/切换失败）的角色仍然显示「可刷新」，不排除就会原地打转
+        # 跳过（没勾选/切换失败）的角色仍然显示「可刷新」，不排除就会原地打转；
+        # 这里按名单规模留一个宽松的保险丝，防止意料之外的死循环。
+        roster_size = max(len(daily_state.load_roster() or []), 1)
         guard = 0
-        max_guard = max(limit, 1) * 4 + 8
+        max_guard = roster_size * 4 + 8
         try:
-            while processed < limit and guard < max_guard:
+            while guard < max_guard:
+                self.check_stop()
                 guard += 1
                 if not self.is_char_panel() and not self.open_char_panel():
                     break
@@ -455,7 +450,7 @@ class DnfBatchDailyTask(DnfSwitchCharacterTask):
                 choices = self.daily_choices_for(index)
                 labels = [label for label, _option, _class, _kind in choices]
                 if index is None:
-                    self.log_warning(f'{name} 不在角色名单里，使用「Daily Tasks」全局默认：{labels}')
+                    self.log_warning(f'{name} 不在角色名单里，按五项全开处理：{labels}')
                 if not choices:
                     self.log_info(f'{name} 没有勾选任何日常，跳过这个角色')
                     excluded.add(self.row_key(row))
@@ -485,6 +480,11 @@ class DnfBatchDailyTask(DnfSwitchCharacterTask):
             self.info_set('结果', reason)
             self.log_info(reason)
             return True
+        except TaskDisabledException:
+            reason = f'已停止（已处理 {processed} 个角色）'
+            self.info_set('结果', reason)
+            self.log_info(reason)
+            raise
         finally:
             daily_state.write_progress_markdown()
             self.finish()

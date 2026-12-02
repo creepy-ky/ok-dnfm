@@ -15,6 +15,7 @@ import time
 
 import numpy as np
 from ok import og
+from ok.task.exceptions import TaskDisabledException
 from ok.task.task import BaseTask
 from ok.util.logger import Logger
 
@@ -46,9 +47,14 @@ class DnfBaseTask(BaseTask):
     PANEL_CLOSE_XY = (0.943, 0.105)
     PANEL_TITLE_ROI = (0.0, 0.0, 0.28, 0.10)
     PANEL_MODAL_TITLE_ROI = (0.30, 0.04, 0.42, 0.10)
+    #: Androws 锁屏页上的提示文字（看到这些就说明显示器休眠了）
+    POWER_SAVE_HINTS = ('省电模式', '滑动关闭', '滑动')
+    #: 整帧平均亮度低于这个值就当作彻底黑屏（省电模式休眠实测 2.6）
+    SLEEP_DARK_MEAN = 8.0
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self._enabled_when_started = None
         self.default_config.update({
             'back to town after task': True,
             'dry run': False,
@@ -74,13 +80,62 @@ class DnfBaseTask(BaseTask):
         """是否为演练模式（不执行破坏性操作）。"""
         return bool(self.config_value('dry run', False)) or os.environ.get('DNFM_DRY_RUN') == '1'
 
-    def frame_is_dark(self, threshold=25.0):
-        """画面是否还是黑的（Androws 省电模式/锁屏时几乎是纯黑，实测均值 2.6 / 12.4）。
+    def stop_requested(self):
+        """GUI 的停止按钮/热键是否被按下。
 
-        阈值不能太大：分解弹窗、背包这类深色界面的平均亮度也有 30–60。
+        ok-script 的停止方式是 ``executor.stop_current_task()`` → ``task.disable()``
+        （``ok/task/TaskExecutor.py:496``），任务被禁用后框架会在下一次 ``sleep`` 里抛
+        ``TaskDisabledException``；进程退出（``exit_event``）则会让 ``sleep`` 直接
+        ``sys.exit(0)``。批量任务里有大量 ``try/except`` 与自建循环，必须显式检查，
+        否则会把这两个信号一起吞掉，表现就是「点停止没反应」。
+        """
+        executor = getattr(self, 'executor', None)
+        exit_event = getattr(executor, 'exit_event', None)
+        if exit_event is not None and exit_event.is_set():
+            return True
+        enabled_now = getattr(self, '_enabled', None)
+        if self._enabled_when_started is None:
+            # 第一次检查发生在任务刚开始跑的时候，记下当时的开关状态，
+            # 这样命令行直接 run（没经过 enable）也不会误判成「被停止」。
+            self._enabled_when_started = enabled_now
+            return False
+        return self._enabled_when_started is True and enabled_now is False
+
+    def check_stop(self):
+        """被要求停止时抛 ``TaskDisabledException``，让 ok-script 正常收尾。"""
+        if self.stop_requested():
+            self.log_info('收到停止指令，结束当前任务')
+            raise TaskDisabledException()
+
+    def sleep_step(self, seconds):
+        """分片 sleep：``self.sleep`` 每 100ms 会检查一次停止信号。"""
+        if seconds and seconds > 0:
+            self.sleep(seconds)
+        self.check_stop()
+
+    def frame_is_dark(self, threshold=8.0):
+        """画面是否彻底黑掉（Androws 省电模式休眠时实测均值 2.6，点亮锁屏后 12.4）。
+
+        阈值取 8：地下城这类深色场景平均亮度也有 30 以上，用 25 会误判成锁屏并乱滑屏幕。
         """
         frame = self.frame
         return frame is None or float(frame.mean()) < threshold
+
+    def is_power_save_screen(self):
+        """是否停在 Androws 的「滑动关闭省电模式」锁屏页。
+
+        这一页不是纯黑（均值约 12–15），且画面上只有一行提示文字，靠 OCR 判断最稳。
+        """
+        frame = self.frame
+        if frame is None:
+            return False
+        mean = float(frame.mean())
+        if mean < self.SLEEP_DARK_MEAN:
+            return True
+        if mean > 25.0:
+            # 正常游戏画面（含地下城这种深色场景）都在 25 以上，省一次 OCR
+            return False
+        return bool(self.ocr_match(self.POWER_SAVE_HINTS, box=self.box_rel((0.20, 0.70, 0.60, 0.18)), log=True))
 
     def ensure_awake(self, max_tries=3):
         """把 Androws 的省电模式/锁屏唤醒。
@@ -90,18 +145,18 @@ class DnfBaseTask(BaseTask):
         模式」胶囊上向右滑（(545,614) → (1050,614)）解锁。
         """
         for attempt in range(max_tries):
-            if not self.frame_is_dark():
+            if not self.is_power_save_screen():
                 return True
-            self.log_info(f'画面是黑的（可能进了省电模式/锁屏），尝试唤醒（第 {attempt + 1} 次）')
+            self.log_info(f'画面疑似省电模式/锁屏，尝试唤醒（第 {attempt + 1} 次）')
             self.press_key('KEYCODE_WAKEUP')
             self.sleep(1.0)
             self.refresh_frame()
-            if not self.frame_is_dark():
+            if not self.is_power_save_screen():
                 return True
             self.swipe_relative(0.40, 0.806, 0.772, 0.806, duration=0.8, settle_time=1.5)
             self.sleep(0.8)
             self.refresh_frame()
-        return not self.frame_is_dark()
+        return not self.is_power_save_screen()
 
     def ensure_game_ready(self, wait_seconds=20):
         """确保 DNF 在前台，画面已唤醒，并且能抓到画面。"""
@@ -257,6 +312,7 @@ class DnfBaseTask(BaseTask):
         """
         deadline = time.time() + timeout
         while time.time() < deadline:
+            self.check_stop()
             self.refresh_frame()
             if not self.is_town():
                 self.sleep(0.5)
@@ -361,6 +417,7 @@ class DnfBaseTask(BaseTask):
     def ensure_return_to_town(self, max_tries=5):
         """离开商城 / 背包 / 邮件 / 聊天等界面，直到看见城镇主界面。"""
         for attempt in range(max_tries):
+            self.check_stop()
             self.refresh_frame()
             if self.frame_is_dark():
                 # 跑到一半显示器休眠了，先唤醒再继续判断
@@ -403,9 +460,14 @@ class DnfBaseTask(BaseTask):
 
     def finish(self):
         """任务内统一的收尾：按配置回到城镇。"""
+        if self.stop_requested():
+            # 用户点了停止：不要再跑去点「返回城镇」，把停止信号留给框架收尾
+            self.log_info('已停止，跳过回城收尾')
+            return False
         if self.config_value('back to town after task', True):
             if not self.ensure_return_to_town(3):
                 self.log_warning('任务结束但没回到城镇界面')
+        return True
 
 
 def app_globals():

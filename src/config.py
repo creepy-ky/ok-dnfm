@@ -1,7 +1,5 @@
 import os
 
-from ok import ConfigOption
-
 from src.dnf.androws import install as install_androws
 
 
@@ -30,7 +28,7 @@ def _disable_pyappify_update_check():
 install_androws()
 _disable_pyappify_update_check()
 
-version = "1.0.0"
+version = "1.1.0"
 # 上传时由 scripts/bump_version.py 与 pyproject.toml 同步，打包时 PyAppify 也可能覆盖
 
 gui_config = {
@@ -43,22 +41,16 @@ gui_config = {
     },
 }
 
-# 默认勾选项：只对「批量-角色日常」里没有单独配置的角色生效
-# （批量任务会按角色名单为每个角色生成一组独立勾选）
-daily_option = ConfigOption('Daily Tasks', {
-    'Shop Special Follow': True,
-    'World Daily Shout': True,
-    'Mail Claim': True,
-    'Mystic Shop': True,
-    'Dismantle Gear': True,
-}, description='默认日常：角色没有单独勾选时使用这套（批量-角色日常）')
-
+# 日常任务不放在「设置 → 全局配置」里：批量-角色日常会为每个角色生成一组独立勾选，
+# 两处都放勾选会重复且容易互相打架。
 config = {
     'custom_tasks': False,
     'debug': False,
     'gui': gui_config,
     'config_folder': 'configs',
-    'global_configs': [daily_option],
+    'global_configs': [],
+    # 左侧栏「游戏」分组下的自定义页面：角色进度
+    'custom_tabs': [['src.ui.CharProgressTab', 'CharProgressTab']],
     'gui_icon': 'icons/icon.png',
     'wait_until_before_delay': 0,
     'wait_until_check_delay': 0,

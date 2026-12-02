@@ -171,6 +171,7 @@ class DnfDismantleTask(DnfBaseTask):
     # ------------------------------------------------------------------ 主流程
     def run(self):
         self.ensure_game_ready()
+        self.check_stop()
         if not self.open_backpack():
             daily_state.mark_skipped('dismantle', '没能打开背包')
             return False

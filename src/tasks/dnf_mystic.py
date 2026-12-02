@@ -20,6 +20,7 @@
 import re
 
 from ok import Icon
+from ok.task.exceptions import TaskDisabledException
 
 from src.dnf import daily_state
 from src.tasks.DnfBaseTask import DnfBaseTask
@@ -245,6 +246,7 @@ class DnfMysticShopTask(DnfBaseTask):
         bought = 0
         refreshed = 0
         for loop in range(loops):
+            self.check_stop()
             self.refresh_frame()
             remaining = self._free_counter()
             cost = self.coin_cost_text()
@@ -277,6 +279,9 @@ class DnfMysticShopTask(DnfBaseTask):
         bought = refreshed = 0
         try:
             bought, refreshed = self.refresh_and_buy()
+        except TaskDisabledException:
+            # 用户点了停止：原样往上抛，不要被「单个任务异常」的兜底吞掉
+            raise
         except Exception as error:  # 别让单个任务异常打断整轮批量
             self.log_error(f'神秘商店流程出错：{error}')
             daily_state.mark_skipped('mystic', f'出错：{error}')
