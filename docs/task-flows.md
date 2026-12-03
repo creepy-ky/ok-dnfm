@@ -1,0 +1,400 @@
+# 任务流程详解
+
+本文按任务拆解 `src/tasks/` 下的实际执行流程：从「在哪开始识别」到「点了哪几个按钮」、
+「怎么判定成功/失败」以及「失败后进度表记什么」。写代码或排查问题前先看这里，
+改流程时请同步更新本文（README 的「实现要点」只放结论，细节以本文为准）。
+
+对应代码版本：v1.2 系列（2026-12）。代码位置一律用「文件:行号」标注，行号会随改动漂移，
+以函数名为准。
+
+---
+
+## 1. 通用机制
+
+### 1.1 每个任务都长这样
+
+所有任务都继承 `src/tasks/DnfBaseTask.py` 的 `DnfBaseTask`，`run()` 的形状固定：
+
+```
+ensure_game_ready()          # 等模拟器/游戏就绪，唤醒屏幕，确保在城镇或能回到城镇
+  ├─ 主流程（各任务自己实现，每一步都可 check_stop）
+  └─ finally: ensure_return_to_town() + finish()   # 收尾回城（停止时跳过）
+```
+
+`ensure_game_ready()`（`src/tasks/DnfBaseTask.py:178`）内部：
+
+1. 轮询等待一帧能抓到的画面（默认 20 秒）；
+2. `ensure_awake()`：画面几乎全黑（均值 ≤ 8）或 OCR 到「省电模式 / 滑动关闭」提示时，
+   发 `KEYCODE_WAKEUP` 并向右滑解锁，最多 3 次；
+3. 如果当前不在城镇，调用 `ensure_return_to_town()` 退回城镇。
+
+### 1.2 界面识别：OCR 优先、模板只当图标锚点
+
+- 文字类判断（页签名、按钮名、价格、角色名）一律用 OCR：`ocr_match(text, box=...)`
+  返回第一个命中的文本块（`Found`，带 `center()`）；`ocr_texts(roi)` 一次拿回整个区域的文本列表。
+- 图标类锚点才用模板：`find_tpl(name, box=..., threshold=...)`，模板在
+  `assets/templates/<名字>_<宽>x<高>_<x>_<y>.png`。
+- **所有搜索都必须显式传 `box`**：ok-script 的 `find_one()` 不传 `box` 时只在模板自己标注的
+  极小范围内搜索，等于没搜。统一用 `box_rel((x, y, w, h))`（相对比例，随分辨率缩放）
+  或 `box_maa(x, y, w, h)`（MAA 1300x768 基准坐标，自动换算到当前帧）。
+
+### 1.3 等待：轮询代替固定 sleep
+
+- 点击用 `click_found(found, '中文标签', after_sleep=...)`：日志里会写出「点了什么、在哪」，
+  方便事后对日志。
+- 「点完等界面出现」用 `wait_for(getter, timeout=..., interval=0.2)`，命中立刻返回；
+  不要写死 `sleep(1.8)`。
+- 界面的关闭/出现判断都基于「当前帧」，同一帧内不要反复 `refresh_frame()`。
+
+### 1.4 停止（F9 / 界面停止按钮）
+
+- `check_stop()` 在任务的关键节点轮询停止请求，命中就抛 `TaskDisabledException`。
+- 子任务把该异常原样向上抛，不吞掉；批量任务捕获后记录「已停止（已处理 N 个角色）」再抛。
+- `finish()` 检测到停止请求时**不执行**「返回城镇」，把收尾留给框架（否则用户会觉得停不下来）。
+
+### 1.5 演练模式（dry run）
+
+- 全局：环境变量 `DNFM_DRY_RUN=1`；单个任务：任务配置页的「dry run」勾选项。
+- 演练时任务照常识别和导航，但**不点**「购买 / 分解 / 领取 / 发送」这类改变游戏数据的按钮：
+  - 商城：只记录「购买按钮可点」；
+  - 神秘商店：只记录购物车消耗，不结算、不刷新；
+  - 邮件：只记录未领取数量；
+  - 喊话：不发送；
+  - 分解：只验证到分解页，不点「分解」；
+  - 批量：只列出每个角色要跑哪几项，不切换角色（`DNFM_DRY_SWITCH=1` 可连切换一起演练）。
+
+### 1.6 结束收尾
+
+`finish()`（`src/tasks/DnfBaseTask.py:581`）：任务配置 `back to town after task` 为真（默认）
+且没有停止请求时，`ensure_return_to_town(3)` 回到城镇；回不去只警告、不判失败。
+
+### 1.7 分辨率与 ADB display id
+
+- 帧尺寸不再固定：`check_resolution()` 接受任意 16:9 横屏（实测 `1360x762`、`1920x1080`），
+  只有画面 < 960x540、竖屏或宽高比偏离 16:9 超过 6% 才报错。
+- 所有 ROI 都是相对比例；MAA 模板坐标通过 `box_maa()` 换算。
+- 画面所在的 ADB display id 自动探测（`src/dnf/androws.py` 的 `discover_display_id()`）：
+  `DNFM_DISPLAY_ID` 环境变量 → `configs/display.json` 记忆 → `dumpsys display` 里的
+  displayId → 常见 id（2/3/1/4/0）逐个抓帧验证「横屏且宽 ≥ 1000」。
+  抓帧、点击、滑动、按键、输入统一使用 `display_for_input()`；端口探测见 README。
+
+### 1.8 日志过滤
+
+`src/dnf/log_noise.py` 给 `logging.getLogger("ok")` 的所有 handler 挂 `NoiseFilter`：
+
+- 丢掉框架噪音（FeatureSet / MainWindow geometry / adb_connect already connected / TaskExecutor:start execute 等）；
+- OCR 初始化只保留首尾两行；
+- 单行超过 320 字符截断；
+- `DNFM_VERBOSE_LOGS=1` 可关掉过滤，看框架完整日志。
+
+---
+
+## 2. 进度与状态
+
+### 2.1 状态文件
+
+`configs/dnf_state.json`（`src/dnf/daily_state.py`）：
+
+```json
+{
+  "date": "2026-12-04",
+  "current": 3,
+  "chars": {
+    "3": {"shop": true, "shop_reason": "今天已购买", "shout": true, "shout_reason": "已发送喊话"}
+  }
+}
+```
+
+- `KINDS = ('shop', 'shout', 'mail', 'mystic', 'dismantle')` 就是五项日常的顺序；
+- `current` 是「当前角色」的名单序号，批量切换前写入；
+- 跨天自动清空 `chars`（`load_state()` 发现 `date` 不是今天就重建）。
+
+### 2.2 三种结果
+
+| 结果 | 含义 | 进度表符号 |
+| --- | --- | --- |
+| `mark_done(kind, reason)` | 今天这件事已完成（含「本来就没得做」，如邮件 0/101、分解没有装备） | ✓ |
+| `mark_skipped(kind, reason)` | 今天需要做但没做成（没能进入界面、点了没反应） | ✗ |
+| 未写入 | 还没跑过 | — |
+
+`reason` 会写进 `dnf_state.json` 与 `configs/char_progress.md`（给用户看的 Markdown 表格），
+GUI「游戏 → 角色进度」页读的就是同一份数据。
+
+### 2.3 完成即完成，不在同一轮里重试
+
+`mark_done` 后同一角色当天不会再跑这一项（批量任务按「可刷新」挑角色，不看完成标记；
+是否跳过由「神秘商店列是否可刷新」和角色勾选决定）。
+
+---
+
+## 3. 任务：切换-下个角色（`dnf_char.py` 的 `DnfSwitchCharacterTask`）
+
+目标：把游戏切到「挑战进度」里当前角色（带 ▶ 的那行）的下一行。
+
+```
+入城镇 → 点「选角」打开挑战进度面板
+  → 逐屏扫描行（最多 8 屏，向下滑，滑到底停）
+  → 找第一行「神秘商店」列为「可刷新」、且名字不在 exclude 里的角色
+  → 点该行（x=0.30 避开右侧数值列）→ 点「开始游戏」
+  → 等灰色按钮/等待进城镇（最多 45 秒）→ wait_town_ready（最多约 20 秒）
+```
+
+关键判断：
+
+- **面板身份**：`is_char_panel()` 要求 OCR 到「挑战进度」或「开始游戏」。
+- **开面板按钮**：优先 OCR「选角」，退到 `select_char_btn` 模板（0.55）。
+- **行扫描** `scan_rows()`：只在 `MYSTIC_COLUMN_ROI`（右侧神秘商店列）OCR 状态
+  （「可刷新」/ 倒计时 `\d{1,2}:\d{2}:\d{2}`），行中心必须在列表区上下 3% 内
+  （太靠边的滚动截断行不算），相同 y（25 像素内）去重；名字从 `NAME_COLUMN_ROI` 取，
+  用 `NAME_NOISE`（套装/级/每日/每周）过滤，并优先匹配名单里的昵称。
+- **名字 → 名单序号** `match_roster_index()`：去掉非汉字后用
+  `difflib.SequenceMatcher` 比相似度，≥ 0.6 才算命中；仍认不出时用「上一行序号 ±1」按
+  列表顺序补齐（`fill_row_indices()`）。
+- **点行**：`click_relative(0.30, y)`，因为右侧数值列（抗魔值）不可点。
+- **「开始游戏」灰色** = 该行就是当前角色：`is_gray_button()` 用色度 < 30 且亮度 20–130 判断，
+  这种情况直接关面板返回。
+- **滚动**：在列表区内从 y=0.80 滑到 0.58（步长小于一屏），不要点面板左右两边的 ‹ ›
+  （那是页签列切换）。
+- 等不到城镇 → 任务失败，由批量任务决定是否排除该角色。
+
+---
+
+## 4. 任务：批量-角色日常（`DnfBatchDailyTask`）
+
+这是唯一会「跑很久」的任务，也是唯一会改其他任务进度的任务。
+
+### 4.1 启动时同步配置（`sync_character_configs()`）
+
+按角色名单重新生成「批量-角色日常」配置页的每角色勾选组：
+
+- 新增角色 → 默认五项全开，key 形如 `03.迹逝迁遥迎返`，描述「全不勾 = 跳过该角色」；
+- 名单里已经不存在的旧 key → 删除；
+- 每次启动都同步，所以改名单后重启即可。
+
+### 4.2 主循环
+
+```
+ensure_game_ready()
+guard = 0; excluded = {}
+while guard < len(roster)*4 + 8:
+    check_stop()
+    guard += 1
+    确保挑战进度面板打开（不在就点「选角」；打不开就结束）
+    row = find_next_refreshable(exclude=excluded)   # 逐屏扫描「可刷新」角色
+    if row is None: 结束（"没有更多「神秘商店可刷新」的角色"）
+    序号 = row.index，认不出就用名字反查；不在名单里则按五项全开
+    choices = daily_choices_for(序号)               # 配置页勾选；无配置项 = 五项全开
+    if not choices: 全部 mark_skipped('该角色未勾选任何日常')；排除该角色；continue
+    if dry_run 且 DNFM_DRY_SWITCH != '1': 只记录要跑哪几项；排除；continue
+    set_current_index(序号)
+    click_row(row) → tap_start_game() → wait_town()
+    if 切换失败: 排除该角色；continue
+    processed += 1
+    run_daily_for_character(choices)   # 依次跑 商城→喊话→邮件→神秘→分解
+    排除该角色（避免它仍显示「可刷新」导致原地打转）
+info_set('结果', '批量日常结束（处理了 N 个角色）')
+finally: write_progress_markdown() + finish()
+```
+
+### 4.3 单个角色的日常（`run_daily_for_character()`）
+
+- 顺序固定 `DAILY_CHOICES`：商城 → 喊话 → 邮件 → 神秘 → 分解。
+- 每个子任务用 `run_child_task()` 跑（临时替换 `info`，避免不同任务共用状态）；
+  演练模式下临时设 `DNFM_DRY_RUN=1`，跑完还原。
+- 子任务返回 False → `mark_skipped(该 kind, '任务未成功完成')`，继续下一项；
+- 抛 `TaskDisabledException` → 原样抛出（用户在停止，整个批量一起停）；
+- 其他异常 → `mark_skipped(该 kind, f'失败：{错误}')`，继续下一项。
+
+### 4.4 停止与兜底
+
+- `guard` 上限 = 名单人数 × 4 + 8：防止「跳过但仍显示可刷新」造成死循环；
+- 用户停止 → 记录「已停止（已处理 N 个角色）」后抛给框架，finally 里写进度表；
+- 最后 `info_set('结果', ...)` 写入本次处理了几个角色。
+
+---
+
+## 5. 任务：商城-特别关注（`dnf_shop.py`）
+
+判定规则（与 MAA 版一致，见文件头注释）：
+
+| 右下「购买」按钮状态 | 结论 |
+| --- | --- |
+| 灰色 | 今天已经买过 → 完成 |
+| 可点 | 点「购买」→ 弹窗点「确认」→ 完成 |
+| 没有按钮但弹「暂时没有可以购买的特别关注道具」 | 完成 |
+
+流程：
+
+```
+ensure_game_ready()
+ → ensure_mall_open()  最多 4 次: 已在商城→过; 活动弹窗→ESC; 不在城镇→回城; 点右上「商城」
+ → open_special_follow(): 左侧 OCR「特别关注」，没有就上滑页签栏（最多 4 次）
+ → buy_or_done(): detect_buy_button() → 灰/可点判定 → 点购买后 wait_for(确认弹窗, 3s)
+ → 成功 mark_done 并 info_set('结果')；失败 mark_skipped
+finally: finish()
+```
+
+细节：
+
+- 商城入口找不到时退到顶部栏两个更宽 ROI，再退 `mall_entry` 模板（0.55）；
+- 活动弹窗用 `KEYCODE_ESCAPE` 关闭（display id 会用 `display_for_input()`）；
+- 「购买」灰色判定只有色度 < 30 且亮度 20–130：商店界面是亮色，灰色按钮几乎无饱和；
+- 「确认」按钮要求中心 x > 画宽 45%，避开左边「取消」；
+- 空提示区域 `EMPTY_TIP_ROI` 命中「暂时没有 / 没有可以购买」也算完成。
+
+---
+
+## 6. 任务：世界-每日喊话（`dnf_shout.py`）
+
+目标：在世界频道把今天的喇叭用掉（至少发一条）。
+
+```
+ensure_game_ready() → 不在城镇先回城
+→ open_chat(): 最多 4 次；先 OCR/模板点聊天条并 wait_chat_open(2s)，
+   再按 CHAT_ENTRY_POINTS 四个固定点试；点歪了回城重试
+→ select_world_tab(): 页签列 OCR「世界」
+→ 读喇叭状态 shout_remaining_kind(): shout_pending 模板=还有次数 / shout_done=用完
+   done → mark_done('喇叭次数已用完')
+→ 发送: 点输入框 → 输入 '1' → 回车收输入法 → 校验输入框里真的有字
+   （占位「请输入消息」不算；没提交就点 IME 的「确定」再校验）
+   → find_send_button()（OCR「发送」→ send_btn 模板 → 底部小区域）
+   → 点发送 → wait_shout_sent()（6 次轮询：toast「使用了喇叭」/「次数已用完」/ 输入框被清空）
+   → 失败重试最多 3 次
+→ close_chat(); ensure_return_to_town(3)
+```
+
+细节：
+
+- 喊话内容固定为 `SHOUT_TEXT = '1'`，避免敏感词；
+- 输入法回车可能只是「确认候选词」，所以必须校验输入框内容，不能点完就发；
+- 关闭聊天优先 `chat_close` 模板 / OCR「×」，都没有才按返回键。
+
+---
+
+## 7. 任务：邮件-角色邮件（`dnf_mail.py`）
+
+目标：把「角色邮件」页签里未领取的邮件领掉；`0/101` 视为已完成。
+
+```
+ensure_game_ready() → 不在城镇先回城
+→ open_mailbox(): mailbox_entry 模板(0.75) 或 OCR「邮箱」→ wait_until(mail_ui_visible, 5s)
+→ claim_character_mail() 最多 3 轮:
+     char_mail_count() 读「N/101」
+     N==0 或中间出现「未收到邮件」→ mark_done(mail, ...)
+     点「领取全部物品」→ 点「确认」→ 再读计数
+     0/101 → mark_done；弹「没有可领取/暂无可领取」→ mark_done
+     仍非空 → 下一轮；3 轮后仍失败 → mark_skipped
+→ close_mailbox(); finish()
+```
+
+细节：
+
+- 计数解析 `_COUNT_RE = r'(\d+)\s*/\s*101'`，先找「角色邮件」标签再在该标签附近取数字，
+  排除「冒险团邮件 / 官方邮件」两行（y 距离 ±70 内才算同一行）；
+- 领取按钮：claim_all 模板（0.45）→ OCR「领取全部物品 / 领取全部 / 领取」→
+  最后固定点 (0.522, 0.928)；
+- 确认按钮：claim_confirm 模板 / OCR「确认」，6 × 0.4s 内没出现就继续下一轮；
+- 演练模式只记录未领取数量，不点领取。
+
+---
+
+## 8. 任务：刷新-神秘商店（`dnf_mystic.py`）
+
+**核心机制：购物车制。** 每次刷新后，游戏会把该轮金币商品自动勾进右下角购物车；
+点「购买」→ 弹窗「购买物品 / 确定要购买 N 个物品吗？」→ 再点「购买」。
+所以任务只做两件事：**有「购买」按钮就结算，没有就点「免费 立即刷新」**；
+**绝不能点左边的商品卡**（那是加购，会把一堆东西一次买光）。
+
+```
+ensure_game_ready() → 不在城镇先回城
+→ open_mystic_shop() 最多 3 次:
+     adventure_entry 模板(0.85) 或 OCR「冒险」
+     → menu_mystic_shop 模板(0.80) 或 OCR「神秘商店」
+     → 8 × 0.6s 轮询界面出现
+→ refresh_and_buy() 循环（最多 limit*2+4 轮，limit 默认 5）:
+     有「购买」按钮 → buy_current_cart()（演练模式只记录）→ finish_purchase()
+     没有「购买」且免费次数 > 0 → tap_free_refresh()
+     免费次数为 0 或达到上限 → 停
+→ 成功 mark_done('刷新 N 次，购买 M 次[，剩余免费 K]')；进不去 mark_skipped
+finally: finish()
+```
+
+细节：
+
+- 免费次数计数器：`COUNTER_RE = (\d+)\s*/\s*(\d+)`，在读到的列表里排除「总数 50」的每周计数，
+  取「当前/上限」；`refresh_is_free()` 判断当前刷新是否免费（免费次数 > 0）。
+- 购买结算 `finish_purchase()`：最多 8 次；出现「金币不足 / 无法购买 / 已达上限」等失败提示时
+  点确认并放弃；出现「确认 / 确定」就点；购买按钮消失 = 结算完成。
+- 购买后弹「购买物品」找不到「购买」按钮时，尝试关闭弹窗，避免卡死。
+- 演练模式不点购买、不刷新（否则会真的消耗免费次数）。
+
+---
+
+## 9. 任务：分解-装备分解（`dnf_dismantle.py`）
+
+### 9.1 界面识别（按标题判断，不按坐标猜）
+
+- `current_panel_title()`：一次 OCR 取左上角标题区，区分「普通标题」（背包/分解）与弹窗标题；
+- `is_backpack()` 要求标题是「背包」；`in_backpack()` 用标题校验，避免把城镇三个橙色按钮误判；
+- `open_backpack()`：城镇「背包」入口（backpack_entry 模板 / OCR「背包」）→ 等标题变「背包」；
+- `open_dismantle_panel(entry)`：点背包里的「分解」标签 → 等标题变「分解」→ 返回「分解」按钮位置。
+
+### 9.2 确认弹窗（新的快速实现）
+
+旧版用「固定 sleep + 全屏 OCR」查确认按钮，慢且容易点错。现在：
+
+- `CONFIRM_BTN_ROI = (0.36, 0.55, 0.30, 0.42)`：一条窄区域，只 OCR「分解」按钮，
+  一次约 50ms；
+- `confirm_layers(timeout=20, quiet=0.9)` 边轮询边点，返回三种结果：
+  - `'done'`：点到了确认按钮，随后出现「获得道具」类弹窗并点掉；
+  - `'nothing'`：`NO_ITEMS_ROI` 出现「没有可选择」→ 没有可分解装备；
+  - `'unknown'`：超时也没弹确认 → 记失败并截图。
+
+### 9.3 主流程（可续跑、可重复）
+
+```
+ensure_game_ready() → check_stop()
+若当前标题已是「分解」→ 直接用当前「分解」按钮（上次中断留下的界面）
+否则 打开背包 → 打开分解页（拿不到按钮就 mark_skipped 返回）
+点「分解」→ confirm_layers():
+    done    → mark_done('分解完成')
+    nothing → mark_done('没有可分解的装备')   # 和「邮件 0/101 即完成」一致
+    unknown → mark_skipped('点了「分解」但没有出现确认弹窗')
+finally: ensure_return_to_town(4) + finish()
+```
+
+- 重复运行安全：停在分解页会直接续跑；没有装备也算完成，不会因为空背包一直失败；
+- 演练模式：只验证到分解页（`tap_dismantle` 返回 False 且 `dry_run` 时视为成功），不点分解。
+
+---
+
+## 10. 调试与排查
+
+```powershell
+$py = ".\.venv\Scripts\python.exe"
+& $py tests\run_task.py shop        # 单任务（mail/shop/shout/mystic/dismantle/switch/batch）
+& $py tests\probe_state.py          # 打印 is_town 与模板得分
+& $py tests\probe_screen.py         # 全屏 OCR
+& $py tests\probe_androws.py        # adb 端口/display/设备状态
+& $py tests\debug_town.py           # is_town 各判据命中情况
+```
+
+常见现象与原因：
+
+| 现象 | 先看 |
+| --- | --- |
+| 抓到的帧全黑 | 省电模式/锁屏，`ensure_awake()` 是否命中；display id 是否探测错 |
+| 点歪 / 找不到按钮 | 分辨率比例是否 16:9；`box_rel` 的 ROI 是相对当前帧的 |
+| 日志被框架噪音淹没 | `DNFM_VERBOSE_LOGS=1` 可看全量；否则任务日志里应有 `left_click 标签` |
+| 批量原地打转 | guard 兜底是否生效；`find_next_refreshable(exclude=...)` 是否漏传 |
+| 停不下来 | 是否在某处裸 `sleep()` 而没有 `check_stop()` |
+
+---
+
+## 11. 维护约定
+
+1. 新任务继承 `DnfBaseTask`，`run()` 里用 `ensure_game_ready()` 开头、`finally: finish()` 结尾；
+2. 所有点击用 `click_found(found, '中文标签')`，保证日志可读；
+3. 等待界面变化用 `wait_for()`，不要新增固定 `sleep()`；
+4. 每个「跳过/失败」分支都写 `mark_skipped(kind, 原因)`，否则进度表会显示「—」让人误以为没跑；
+5. 改界面流程后同步更新本文与 README 的「功能任务」表。

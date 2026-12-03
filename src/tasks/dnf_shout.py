@@ -67,14 +67,12 @@ class DnfWorldDailyShoutTask(DnfBaseTask):
                 found = self.find_tpl(name, box=self.box_maa(*roi, pad=0.03), threshold=threshold)
                 if found is None:
                     continue
-                self.log_info(f'点聊天条 @{found.center()}')
-                self.click_box(found, after_sleep=1.0)
+                self.click_found(found, '聊天条', after_sleep=1.0)
                 if self.wait_chat_open(2.0):
                     return True
                 break
             for rel_x, rel_y in CHAT_ENTRY_POINTS:
-                self.log_info(f'点聊天区 @({int(rel_x * self.width)},{int(rel_y * self.height)})')
-                self.click_relative(rel_x, rel_y, after_sleep=1.0)
+                self.click_relative(rel_x, rel_y, after_sleep=1.0, name='聊天区')
                 if self.wait_chat_open(2.5):
                     return True
                 self.refresh_frame()
@@ -104,8 +102,7 @@ class DnfWorldDailyShoutTask(DnfBaseTask):
         if found is None:
             self.log_warning('没找到「世界」页签')
             return False
-        self.log_info(f'切到「世界」频道 @{found.center()}')
-        self.click_box(found, after_sleep=0.9)
+        self.click_found(found, '世界频道', after_sleep=0.9)
         return True
 
     # ------------------------------------------------------------------ 喇叭次数
@@ -151,8 +148,7 @@ class DnfWorldDailyShoutTask(DnfBaseTask):
     def type_shout_text(self):
         """点输入框 → 输入内容 → 回车收起输入法，然后确认输入框里真的有字。"""
         box = self.chat_input_box()
-        self.log_info(f'点聊天输入框 @{box.center()}')
-        self.click_box(box, after_sleep=1.0)
+        self.click_found(box, '聊天输入框', after_sleep=1.0)
         self.input_text(SHOUT_TEXT)
         self.sleep(0.4)
         self.press_enter()
@@ -184,8 +180,7 @@ class DnfWorldDailyShoutTask(DnfBaseTask):
             if send is None:
                 self.log_warning(f'第 {attempt} 次：没找到「发送」按钮，重试')
                 continue
-            self.log_info(f'点「发送」 @{send.center()}')
-            self.click_box(send, after_sleep=1.8)
+            self.click_found(send, '发送', after_sleep=1.8)
             if self.wait_shout_sent():
                 return True
             self.refresh_frame()
@@ -228,7 +223,7 @@ class DnfWorldDailyShoutTask(DnfBaseTask):
             if close is None:
                 close = self.ocr_match('×', box=self.box_rel(CLOSE_ROI))
             if close is not None:
-                self.click_box(close, after_sleep=0.8)
+                self.click_found(close, '关闭聊天', after_sleep=0.8)
             else:
                 self.back(after_sleep=0.8)
         self.refresh_frame()

@@ -18,7 +18,8 @@
 | 刷新-神秘商店 | 城镇「冒险」→「神秘商店」→ 右侧有「购买」就结算，没有就点「免费 立即刷新」，直到免费次数用完 |
 | 分解-装备分解 | 城镇「背包」→「分解」→ 分解装备，含确认弹窗与「获得道具」收尾 |
 
-所有任务都从城镇界面开始，结束后默认回到城镇。批量任务里每个角色跑哪几项是单独勾选的
+所有任务都从城镇界面开始，结束后默认回到城镇。每个任务逐步「在哪识别、点了什么、怎么算成功」
+的详细流程见 **[docs/task-flows.md](docs/task-flows.md)**。批量任务里每个角色跑哪几项是单独勾选的
 （「批量-角色日常」的配置页按角色名单列出 `01.清浅酒洗涟漪`、`02.芙若芊芷茹芸`… 每行五个复选框：
 商城 / 喊话 / 邮件 / 神秘 / 分解），执行顺序固定为 商城 → 喊话 → 邮件 → 神秘 → 分解；
 某一行全部取消勾选 = 跳过这个角色；名单里还没配置过的角色按五项全开处理。
@@ -34,7 +35,8 @@
 
 - Windows 10/11
 - Python 3.12（本项目锁定 `>=3.12,<3.13`）
-- Androws（腾讯手游助手）已登录游戏，游戏分辨率保持默认（ADB display 2 → `1360x762`）
+- Androws（腾讯手游助手）已登录游戏；分辨率支持任意 16:9 横屏（实测 `1360x762`、`1920x1080`），画面所在的 ADB display id 会自动探测
+  （结果写在 `configs/display.json`，需要固定时设环境变量 `DNFM_DISPLAY_ID`）
 - adb server 端口**自动探测**（Androws 每次重启都可能换端口），设备 serial 一般为 `emulator-5554`；
   探测结果写在 `configs/adb_port.json`，需要固定时设环境变量 `DNFM_ADB_PORT`
 
@@ -72,6 +74,9 @@ python -m pip install --index-url https://pypi.org/simple/ --no-deps --upgrade -
 
 界面里点选任务即可运行；任务的「dry run」配置开启后只做识别与导航，
 不会点「购买 / 分解 / 领取 / 发送」这类会改变游戏数据的按钮。
+
+日志页只保留任务相关日志（框架噪音已过滤，单行超长会截断）；想看 ok-script 的完整日志，
+先设 `$env:DNFM_VERBOSE_LOGS = "1"` 再启动。
 
 左侧栏「游戏 → 角色进度」是一张只读的进度表：按角色名单列出今天五项日常的完成情况
 （✓ 完成 / ✗ 失败或跳过 / — 今天还没跑，当前角色带 ▶ 标记），点「刷新」重新读取
@@ -139,8 +144,13 @@ $env:DNFM_DRY_RUN = "1"; & ".\.venv\Scripts\python.exe" tests\run_task.py batch
 
 - **纯 ADB**：`src/dnf/androws.py` 在 `src/config.py` 被导入时打补丁，把 ok-script 的
   `DeviceManager.adb` 指向探测到的 adb server（先设 `ADBUTILS_ADB_PATH` 为 Androws 自带 adb，
-  避免版本不一致的 adb 顶掉它的 daemon），截图用 `exec-out screencap -p -d 2`，
-  点击/滑动/按键/输入统一加 `-d 2`，并阻止 ok-script 杀 adb server。
+  避免版本不一致的 adb 顶掉它的 daemon），截图用 `exec-out screencap -p -d <display>`，
+  点击/滑动/按键/输入统一带同一个 display id，并阻止 ok-script 杀 adb server。
+  抓帧有 0.2 秒缓存：同一轮里多次 `refresh_frame()` 不会重复 screencap（1080p 一次约 0.5 秒）。
+- **display id 自动探测**：游戏画面可能不在 ADB display 2 上（换分辨率/多开后会变）。
+  `discover_display_id()` 按 `DNFM_DISPLAY_ID` 环境变量 → 上次成功的 id（`configs/display.json`）
+  → `dumpsys display` 里的 displayId → 常见 id（2/3/1/4/0）逐个 `screencap` 验证：
+  横屏且宽 ≥ 1000 才算命中。抓帧失败会自动重建 adb client 并重新探测一次。
 - **adb 端口自动探测**：Androws 每次重启都可能换端口，`discover_port()` 按
   `DNFM_ADB_PORT` 环境变量 → 上次成功的端口（`configs/adb_port.json`）→ 常见端口
   （5038/5037/15118/5555）→ 本机所有监听端口 的顺序探测，用 adb 的 `host:version`
@@ -152,16 +162,23 @@ $env:DNFM_DRY_RUN = "1"; & ".\.venv\Scripts\python.exe" tests\run_task.py batch
   `ensure_awake()` 在每步开始和每轮循环检查：帧均值 ≤ 8 或 OCR 到省电提示文字，
   就发 `KEYCODE_WAKEUP` 再向右滑解锁；暗色判定阈值取 8 而不是 25，
   避免把地下城这类深色场景误判成锁屏（`POWER_SAVE_HINTS` 里的文字命中优先）。
-- **坐标系**：MAA 版的模板与 ROI 以 `1300x768`（含顶部 40px Androws 工具栏）为基准，
-  本项目统一换算到 `1360x762` 的 ADB 帧：`x/1300*1360`、`(y-40)/728*762`。
-  `tests/build_templates.py` 会把 MAA 的模板 PNG 放大 ≈1.0464 倍后写入
-  `assets/templates/<名字>_1360x762_<x>_<y>.png`。
+- **坐标系**：所有 ROI 都是相对比例，模板与操作按当前帧尺寸缩放，`1360x762` 与 `1920x1080`
+  都能直接跑；MAA 版的模板/ROI 以 `1300x768`（含顶部 40px Androws 工具栏）为基准，
+  用 `box_maa()` / `box_rel()` 换算。`tests/build_templates.py` 会把 MAA 的模板 PNG
+  放大 ≈1.0464 倍后写入 `assets/templates/<名字>_1360x762_<x>_<y>.png`。
 - **识别优先用 OCR**：商城页签、按钮文字、神秘商店价格、角色名等都以 OCR 为准，
   模板只用于图标锚点，因为旧模板在不同分辨率/缩放下有偏移。
+- **等待靠轮询**：点完按钮用 `wait_for()` 等「目标界面出现/消失」，命中立刻继续，
+  不再写死 `sleep(1.8)`；同一帧内不重复抓图（0.2 秒缓存）。
 - **神秘商店是购物车制**：每次刷新后游戏会把该轮金币商品自动勾进购物车，点右下角
   「购买」→ 弹窗「购买物品」→ 再点「购买」→ 「完成购买」弹窗点「确认」。
   所以任务只做两件事：**有「购买」按钮就结算，没有就点「免费 立即刷新」**；
   千万不要去点左边的商品卡（那是往购物车里加购，会把一堆东西一次买光）。
+- **日志只留有用的**：`src/dnf/log_noise.py` 给 ok-script 的 logger 挂过滤器，
+  丢掉 FeatureSet/MainWindow geometry/adb_connect 之类的框架噪音，OCR 初始化只留首尾两行，
+  单行超过 320 字符截断；`DNFM_VERBOSE_LOGS=1` 可关掉过滤。
+- **分辨率自适应**：`check_resolution()` 接受任意 16:9 横屏，只有画面 < 960x540、
+  竖屏或宽高比偏离 16:9 超过 6% 才拒绝启动任务，避免坐标错位后乱点。
 - **搜索区域必须显式传入**：ok-script 的 `find_one(name)` 不传 `box` 只在模板自身标注位置
   的极小范围内搜索，因此所有调用都通过 `DnfBaseTask.box_maa()` / `box_rel()` 传入区域。
 
@@ -182,7 +199,8 @@ $py = ".\.venv\Scripts\python.exe"
 ## 已知限制
 
 - 只支持 Androws 模拟器的纯 ADB 模式；MuMu / 雷电 / Windows 窗口截图未适配。
-- 分辨率固定 `1360x762`，抓到的帧尺寸不符会直接报错，避免坐标错位后乱点。
+- 分辨率不再是硬限制：模板与 ROI 都按相对比例换算，`1360x762` / `1920x1080` 等 16:9 横屏都能跑；
+  只有画面太小（< 960x540）、竖屏或宽高比偏离 16:9 超过 6% 才会报错。
 - 破坏性操作（购买、分解、领取、发送喊话）只在演练模式下验证到点击前一步，
   首次正式运行建议先逐个任务手动确认一遍。
 - 商城的「特别关注」可买判定依赖 OCR 识别左下页签与右下「购买」按钮的位置与颜色。

@@ -28,8 +28,13 @@ DEFAULT_ADB_PORT = 5038
 ADB_SERVER_PORT = DEFAULT_ADB_PORT
 #: 常见候选端口：5038 是典型的 Androws 端口，5037 是通用 adb 端口
 KNOWN_ADB_PORTS = (5038, 5037, 15118, 5555, 5556)
-#: DNF 手游所在的 display id（display 2，1360x762）
+#: DNF 手游所在的 display id 的兜底值。注意：Androws 重启后 HDMI 虚拟屏的 id 会变，
+#: 真正的 id 由 :func:`discover_display_id` 自动探测，这里只作为最后的兜底。
 DISPLAY_ID = 2
+#: 兼容旧名字
+DEFAULT_DISPLAY_ID = DISPLAY_ID
+#: 常见候选 display id（探测失败时按顺序试）
+KNOWN_DISPLAY_IDS = (2, 3, 1, 4, 0)
 #: 设备序列号（Androws 的 uuid 可能变，这里用作首选，找不到时退化为第一个设备）
 PREFERRED_SERIAL = 'emulator-5554'
 #: DNF 手游包名与主 Activity
@@ -38,6 +43,11 @@ DNF_ACTIVITY = 'com.tencent.tmgp.dnf/com.tencent.tmgp.dnf.DNFMainActivity'
 
 #: 已确认可用的端口缓存
 _PORT_STATE = {'port': None}
+#: 已确认可用的 display id 缓存
+_DISPLAY_STATE = {'id': None}
+#: 截图缓存：1080p 下一次 screencap 约 0.5s，0.2s 内的重复抓取直接复用
+_SCREEN_CACHE = {'frame': None, 'ts': 0.0}
+_SCREEN_CACHE_INTERVAL = 0.2
 
 _ADB_GLOBS = [
     r'D:\Program Files\Tencent\Androws\Application\*\adb.exe',
@@ -295,11 +305,13 @@ def pick_device(client):
     return devices[0]
 
 
-def screencap(client, device, display_id=DISPLAY_ID):
+def screencap(client, device, display_id=None):
     """按 display 抓一帧（BGR ndarray），失败返回 None。"""
     import cv2
     import numpy as np
 
+    if display_id is None:
+        display_id = current_display_id(client, device)
     try:
         raw = client.shell(['exec-out', f'screencap -p -d {display_id}'], encoding='utf-8', timeout=10)
     except Exception:
@@ -314,6 +326,123 @@ def screencap(client, device, display_id=DISPLAY_ID):
         raw = raw.encode('latin-1', 'ignore')
     frame = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
     return frame
+
+
+def _display_config_path():
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    return os.path.join(root, 'configs', 'display.json')
+
+
+def _saved_display_id():
+    try:
+        with open(_display_config_path(), 'r', encoding='utf-8') as fp:
+            return int(json.load(fp)['display'])
+    except Exception:
+        return None
+
+
+def _remember_display_id(display_id):
+    if _DISPLAY_STATE.get('id') == display_id:
+        return
+    _DISPLAY_STATE['id'] = display_id
+    try:
+        path = _display_config_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w', encoding='utf-8') as fp:
+            json.dump({'display': display_id, 'updated': time.strftime('%Y-%m-%d %H:%M:%S')}, fp)
+    except Exception:
+        pass
+    _log(f'游戏画面所在的 display id = {display_id}（记录到 configs/display.json）')
+
+
+def _dumpsys_display_ids(client, device):
+    """从 dumpsys display 里挑出「横屏且有面积」的 display id。"""
+    try:
+        text = device.shell('dumpsys display', timeout=10) or ''
+    except Exception:
+        return []
+    sizes = {}
+    for match in re.finditer(r'DisplayDeviceInfo\{"([^"]+)":.*?(\d+) x (\d+)', text, re.S):
+        name, width, height = match.group(1), int(match.group(2)), int(match.group(3))
+        sizes[name] = max(width, height)
+    found = []
+    for match in re.finditer(r'mBaseDisplayInfo=DisplayInfo\{"([^"]+)", displayId (\d+)', text):
+        name, display_id = match.group(1), int(match.group(2))
+        longest = sizes.get(name)
+        if longest is None or longest < 1000:
+            continue
+        found.append((longest, display_id))
+    found.sort(reverse=True)
+    return [display_id for _, display_id in found]
+
+
+def _probe_display(client, device, display_id):
+    """用 screencap 验证某个 display id 是否是游戏画面（横屏、宽度 >= 1000）。"""
+    frame = screencap(client, device, display_id)
+    if frame is None or getattr(frame, 'ndim', 0) != 3:
+        return None
+    height, width = frame.shape[:2]
+    if width >= 1000 and width >= height:
+        return frame
+    return None
+
+
+def display_for_input():
+    """输入指令（tap/swipe/keyevent/text）要用的 display id；没探测过就现场探测一次。"""
+    if _DISPLAY_STATE.get('id') is not None:
+        return _DISPLAY_STATE['id']
+    try:
+        return discover_display_id()
+    except Exception:
+        return DEFAULT_DISPLAY_ID
+
+
+def discover_display_id(client=None, device=None, force=False):
+    """探测 DNF 画面所在的 display id（Androws 重启后这个 id 会变）。"""
+    env = os.getenv('DNFM_DISPLAY_ID')
+    if env:
+        try:
+            _remember_display_id(int(env))
+            return int(env)
+        except ValueError:
+            pass
+    if not force and _DISPLAY_STATE.get('id') is not None:
+        return _DISPLAY_STATE['id']
+    if client is None:
+        client = new_adb_client()
+    if device is None:
+        device = pick_device(client)
+    if device is None:
+        return DEFAULT_DISPLAY_ID
+
+    candidates = []
+    if not force:
+        saved = _saved_display_id()
+        if saved is not None:
+            candidates.append(saved)
+    candidates.extend(_dumpsys_display_ids(client, device))
+    for display_id in KNOWN_DISPLAY_IDS:
+        if display_id not in candidates:
+            candidates.append(display_id)
+
+    for display_id in candidates:
+        if _probe_display(client, device, display_id) is not None:
+            _remember_display_id(display_id)
+            return display_id
+    return _DISPLAY_STATE.get('id') or DEFAULT_DISPLAY_ID
+
+
+def current_display_id(client=None, device=None):
+    """当前使用的 display id（已缓存；未探测过则现场探测一次）。"""
+    if _DISPLAY_STATE.get('id') is not None:
+        return _DISPLAY_STATE['id']
+    return discover_display_id(client=client, device=device)
+
+
+def forget_display_id():
+    """丢掉缓存的 display id（抓不到画面时用）。"""
+    _DISPLAY_STATE['id'] = None
+
 
 
 def _patch_device_manager():
@@ -353,21 +482,32 @@ def _patch_device_manager():
         }
 
     def do_screencap(self, device=None):
+        # 1920x1080 时一次 screencap 要 ~0.5s（模拟器侧 PNG 编码），而任务的等待循环会
+        # 每 0.15~0.2s 抓一次。极短时间内的重复抓取直接复用上一帧，既省时间又不会读到
+        # 太旧的画面（界面动画本身也要 0.3s 以上才稳定）。
+        now = time.time()
+        cached = _SCREEN_CACHE.get('frame')
+        if cached is not None and now - _SCREEN_CACHE.get('ts', 0.0) < _SCREEN_CACHE_INTERVAL:
+            return cached
         if device is None:
             device = self.device
         if device is None:
             device = pick_device(self.adb)
         if device is None:
             return None
-        frame = screencap(self.adb, device, DISPLAY_ID)
+        frame = screencap(self.adb, device)
         if frame is None:
-            # 模拟器重启后端口可能变了：重建 client 重新探测再抓一次
+            # 模拟器重启后端口和 display id 都可能变：重建 client 重新探测再抓一次
             with self._adb_lock:
                 self._adb = new_adb_client(force_port_discovery=True)
             device = pick_device(self.adb)
             if device is None:
                 return None
-            frame = screencap(self.adb, device, DISPLAY_ID)
+            forget_display_id()
+            frame = screencap(self.adb, device)
+        if frame is not None:
+            _SCREEN_CACHE['frame'] = frame
+            _SCREEN_CACHE['ts'] = time.time()
         return frame
 
     def refresh_emulators(self, current=False):
@@ -413,7 +553,7 @@ def _patch_adb_interaction():
             from ok.util.logger import Logger
             Logger.get_logger(__name__).warning(f'skip click on invalid coordinate {x} {y}')
             return
-        self.device_manager.shell(f'input -d {DISPLAY_ID} tap {round(x)} {round(y)}')
+        self.device_manager.shell(f'input -d {display_for_input()} tap {round(x)} {round(y)}')
 
     def swipe(self, from_x, from_y, to_x, to_y, duration, settle_time=0):
         duration = int(duration)
@@ -421,15 +561,15 @@ def _patch_adb_interaction():
             self.click(from_x, from_y)
             return
         self.device_manager.shell(
-            f'input -d {DISPLAY_ID} swipe {round(from_x)} {round(from_y)} {round(to_x)} {round(to_y)} {duration}')
+            f'input -d {display_for_input()} swipe {round(from_x)} {round(from_y)} {round(to_x)} {round(to_y)} {duration}')
 
     def send_key(self, key, down_time=0.02, hwnd=None):
         if key in ADB_KEY_MAP:
             key = ADB_KEY_MAP[key]
-        self.device_manager.shell(f'input -d {DISPLAY_ID} keyevent {key}')
+        self.device_manager.shell(f'input -d {display_for_input()} keyevent {key}')
 
     def input_text(self, text):
-        self.device_manager.shell(f'input -d {DISPLAY_ID} text {text}')
+        self.device_manager.shell(f'input -d {display_for_input()} text {text}')
 
     ADBInteraction.click = click
     ADBInteraction.swipe = swipe

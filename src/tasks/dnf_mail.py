@@ -102,8 +102,7 @@ class DnfMailClaimTask(DnfBaseTask):
             found = self.ocr_match('邮箱', box=self.box_of_screen(0.0, 0.60, width=0.40, height=0.40))
         if found is None:
             return False
-        self.log_info('打开邮箱')
-        self.click_box(found, after_sleep=1.2)
+        self.click_found(found, '邮箱', after_sleep=1.2)
         ok = self.wait_until(self.mail_ui_visible, time_out=5, settle_time=0.3)
         if not ok:
             self.log_warning('点了邮箱但没有认出邮箱界面')

@@ -117,7 +117,7 @@ class DnfMysticShopTask(DnfBaseTask):
         if found is None:
             self.log_warning('没找到「冒险」按钮')
             return False
-        self.click_box(found, after_sleep=0.9)
+        self.click_found(found, '冒险', after_sleep=0.9)
         return True
 
     def tap_mystic_menu_item(self):
@@ -129,8 +129,7 @@ class DnfMysticShopTask(DnfBaseTask):
         if found is None:
             self.log_debug('二级菜单里没看到「神秘商店」')
             return False
-        self.log_info(f'打开「神秘商店」 @{found.center()}')
-        self.click_box(found, after_sleep=1.6)
+        self.click_found(found, '神秘商店', after_sleep=1.6)
         return True
 
     def open_mystic_shop(self, max_tries=3):
@@ -163,8 +162,7 @@ class DnfMysticShopTask(DnfBaseTask):
             found = self.ocr_match('购买', box=self.box_rel(DIALOG_BUY_ROI))
         if found is None:
             return False
-        self.log_info(f'确认购买 @{found.center()}')
-        self.click_box(found, after_sleep=1.4)
+        self.click_found(found, '弹窗购买', after_sleep=1.4)
         return True
 
     def finish_purchase(self, max_tries=8):
@@ -181,12 +179,11 @@ class DnfMysticShopTask(DnfBaseTask):
                 self.log_warning(f'购买失败：{fail.name}')
                 confirm = self.ocr_match(['确认', '确定'], box=self.box_rel(CONFIRM_ROI))
                 if confirm is not None:
-                    self.click_box(confirm, after_sleep=0.8)
+                    self.click_found(confirm, '购买失败确认', after_sleep=0.8)
                 return False
             confirm = self.ocr_match(['确认', '确定'], box=self.box_rel(CONFIRM_ROI))
             if confirm is not None:
-                self.log_info(f'结算弹窗点「确认」@{confirm.center()}')
-                self.click_box(confirm, after_sleep=1.2)
+                self.click_found(confirm, '确认结算', after_sleep=1.2)
                 continue
             if self.buy_button() is None:
                 return True
@@ -202,15 +199,14 @@ class DnfMysticShopTask(DnfBaseTask):
         if self.dry_run:
             self.log_info(f'演练模式：购物车待结算 {cost or "(未读到)"} @{found.center()}，跳过购买')
             return False
-        self.log_info(f'点「购买」@{found.center()}（消耗 {cost or "?"}）')
-        self.click_box(found, after_sleep=1.4)
+        self.click_found(found, f'购买（{cost or "?"}）', after_sleep=1.4)
         if not self.tap_dialog_buy():
             self.log_warning('购买弹窗里没找到「购买」，尝试关掉弹窗')
             close = self.find_tpl('done_confirm', box=self.box_rel(DIALOG_CLOSE_ROI), threshold=0.55)
             if close is None:
                 close = self.ocr_match('关闭', box=self.box_rel(DIALOG_CLOSE_ROI))
             if close is not None:
-                self.click_box(close, after_sleep=0.8)
+                self.click_found(close, '关闭购买弹窗', after_sleep=0.8)
             return False
         bought = self.finish_purchase()
         if bought:
@@ -229,8 +225,7 @@ class DnfMysticShopTask(DnfBaseTask):
         if found is None:
             self.log_warning('没找到「立即刷新」按钮')
             return False
-        self.log_info(f'点「免费 立即刷新」@{found.center()}')
-        self.click_box(found, after_sleep=1.8)
+        self.click_found(found, '免费刷新', after_sleep=1.8)
         return True
 
     def refresh_and_buy(self, max_loops=None):

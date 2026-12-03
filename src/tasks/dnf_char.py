@@ -97,8 +97,7 @@ class DnfSwitchCharacterTask(DnfBaseTask):
             if found is None:
                 self.log_warning('没找到「选角」按钮')
                 return False
-            self.log_info(f'打开选角面板 @{found.center()}')
-            self.click_box(found, after_sleep=1.6)
+            self.click_found(found, '选角', after_sleep=1.6)
             for _ in range(8):
                 self.sleep(0.5)
                 self.refresh_frame()
@@ -209,8 +208,9 @@ class DnfSwitchCharacterTask(DnfBaseTask):
         return rows
 
     def click_row(self, row):
-        self.log_info(f'选中角色行 {row["name"] or "?"}（y={row["y"]}, {row["state"]}）')
-        self.click_relative(ROW_CLICK_X, row['y'] / self.height, after_sleep=1.0)
+        # 名字交给下面那行 left_click 日志，避免同一个动作打两遍
+        self.click_relative(ROW_CLICK_X, row['y'] / self.height, after_sleep=1.0,
+                            name=f'角色 {row["name"] or "?"}')
 
     def tap_start_game(self):
         found = self.ocr_match('开始游戏', box=self.box_rel(START_GAME_ROI))
@@ -222,8 +222,7 @@ class DnfSwitchCharacterTask(DnfBaseTask):
             self.log_info('选中的就是当前角色，无需切换')
             self.close_char_panel()
             return True
-        self.log_info(f'点「开始游戏」 @{found.center()}')
-        self.click_box(found, after_sleep=2.0)
+        self.click_found(found, '开始游戏', after_sleep=2.0)
         return True
 
     def is_gray_button(self, box):

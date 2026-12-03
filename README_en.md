@@ -19,10 +19,12 @@ both go through the Androws emulator's ADB (pure ADB mode, no Windows window cap
 | Mystic Shop - Refresh and Buy | Adventure -> Mystic Shop, spends the free refreshes and buys affordable items |
 | Dismantle - Gear | Backpack -> Dismantle, including both confirmations and the reward dialog |
 
-Every task starts in town and returns to town when it finishes. In the batch task each character
-has its own selection: the task page lists one row per character (`01.清浅酒洗涟漪`, ...) with five
-checkboxes (mall / shout / mail / mystic / dismantle), processed in that fixed order.
-Unchecking all five skips that character; a character without its own row yet runs all five by default.
+Every task starts in town and returns to town when it finishes. The step-by-step flow of every task
+(what it recognises, what it taps, how success is judged) lives in **[docs/task-flows.md](docs/task-flows.md)**.
+In the batch task each character has its own selection: the task page lists one row per character
+(`01.清浅酒洗涟漪`, ...) with five checkboxes (mall / shout / mail / mystic / dismantle), processed in
+that fixed order. Unchecking all five skips that character; a character without its own row yet runs
+all five by default.
 
 The batch task has no cap on how many characters it handles: it keeps going while any character
 still shows a refreshable Mystic Shop. Press the stop button (or `F9`) to interrupt it.
@@ -35,7 +37,8 @@ failing on a black frame.
 ## Requirements
 
 - Windows 10/11, Python 3.12
-- Androws (Tencent emulator) logged into the game with the default resolution (ADB display 2 -> `1360x762`)
+- Androws (Tencent emulator) logged into the game; any 16:9 landscape resolution works (`1360x762` / `1920x1080` tested), the ADB display id is auto-detected
+  (cached in `configs/display.json`; set `DNFM_DISPLAY_ID` to pin it)
 - adb server port is auto-detected (Androws may change it on every restart); the detected port is
   cached in `configs/adb_port.json`, set `DNFM_ADB_PORT` to pin it. Device serial is usually `emulator-5554`
 
@@ -74,6 +77,9 @@ with ▶). Refresh re-reads `configs/dnf_state.json`; Open Progress File opens `
 Each task also has a dry-run setting on its task page: when enabled it only recognises and navigates,
 and never clicks Buy / Dismantle / Claim / Send.
 
+The log page keeps only task-related lines (framework noise is filtered and long lines are truncated);
+set `$env:DNFM_VERBOSE_LOGS = "1"` before starting to see ok-script's full log.
+
 > A bare `python main.py` uses the system interpreter and fails with
 > `ModuleNotFoundError: No module named 'ok'`. Either use the full venv path or run
 > `.\.venv\Scripts\Activate.ps1` first.
@@ -110,17 +116,29 @@ Daily completion and the progress table live in `configs/dnf_state.json` and
 
 - **Pure ADB**: importing `src/config.py` patches ok-script's `DeviceManager` so that the adb client
   talks to the detected adb server with Androws' own `adb.exe`, screenshots use
-  `exec-out screencap -p -d 2`, and clicks/swipes/keys/text all pass `-d 2`.
+  `exec-out screencap -p -d <display>`, clicks/swipes/keys/text carry the same display id, and
+  ok-script is stopped from killing the adb server. Frames are cached for 0.2 s, so repeated
+  `refresh_frame()` calls do not re-capture (a 1080p screencap costs ~0.5 s).
+- **Display id auto-discovery**: the game may not live on ADB display 2. `discover_display_id()`
+  tries `DNFM_DISPLAY_ID` -> last working id (`configs/display.json`) -> displayIds from
+  `dumpsys display` -> common ids (2/3/1/4/0), and accepts one only if `screencap` returns a
+  landscape frame at least 1000 px wide. A failed capture rebuilds the adb client and rediscovers.
 - **Port auto-discovery**: Androws may pick a different adb port on every restart, so `discover_port()`
   probes `DNFM_ADB_PORT` -> last working port (`configs/adb_port.json`) -> common ports
   (5038/5037/15118/5555) -> every local listening port, confirms each with the adb `host:version`
   handshake and `adb -P <port> devices`, and prefers the server that lists `emulator-5554`.
   A daemon is only started on 5038 when none exists; on a mid-run port change
   `do_screencap()` / `refresh_phones()` rediscover once.
-- **Coordinates**: MAA templates and ROIs used a `1300x768` frame (including the 40px Androws toolbar),
-  which is mapped to the `1360x762` ADB frame with `x/1300*1360` and `(y-40)/728*762`.
+- **Coordinates**: ROIs are relative ratios and templates scale with the frame, so `1360x762` and
+  `1920x1080` both work; MAA's `1300x768` coordinates are converted by `box_maa()`.
   `tests/build_templates.py` regenerates `assets/templates/*_1360x762_*.png` from the MAA project.
+  `check_resolution()` rejects frames under 960x540, portrait, or more than 6% off 16:9.
 - **OCR first**: tabs, buttons, prices and character names are read with OCR; templates only anchor icons.
+- **Polling instead of fixed sleeps**: after a tap, `wait_for()` polls for the target screen and
+  continues as soon as it appears; a frame is captured at most once per 0.2 s.
+- **Log filtering**: `src/dnf/log_noise.py` drops framework noise (FeatureSet, window geometry,
+  adb_connect...), keeps only the first and last OCR-init lines, and truncates lines over 320 chars.
+  `DNFM_VERBOSE_LOGS=1` disables the filter.
 - **The mystic shop is cart-based**: on every refresh the game auto-adds that round's gold items to the
   cart, so the task only settles: if a Buy button is there, buy; otherwise tap the free refresh button.
   Never tap the item cards on the left - that adds more to the cart and buys everything at once.
@@ -145,8 +163,8 @@ $py = ".\.venv\Scripts\python.exe"
 ## Limitations
 
 - Only Androws in pure ADB mode; MuMu / LDPlayer / Windows window capture are not supported.
-- Resolution is fixed at `1360x762`; a frame of any other size is rejected instead of risking
-  misplaced clicks.
+- Resolution is relative now: templates and ROIs scale, so `1360x762` / `1920x1080` and other 16:9
+  landscape sizes work; only tiny (< 960x540), portrait or far-from-16:9 frames are rejected.
 - Destructive actions (buy, dismantle, claim, send shout) are only verified up to the click in dry-run
   mode; check each task once manually before the first real run.
 - The mall "Special Follow" buyable check depends on OCR reading the bottom-left tab and the

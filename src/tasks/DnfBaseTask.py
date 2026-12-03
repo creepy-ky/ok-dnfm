@@ -20,13 +20,23 @@ from ok.task.task import BaseTask
 from ok.util.logger import Logger
 
 from src.dnf import androws
-from src.dnf.androws import DISPLAY_ID
+from src.dnf.androws import display_for_input
+from src.dnf.log_noise import apply as apply_log_noise
 
 logger = Logger.get_logger(__name__)
 
-#: 当前帧分辨率（Androws display 2）
+#: 参考帧分辨率（模板、ROI 都以它为基准换算相对比例）
 FRAME_WIDTH = 1360
 FRAME_HEIGHT = 762
+#: 实测可用的分辨率（只用于报错提示；实际按宽高比自动适配）
+SUPPORTED_SIZES = ((1360, 762), (1920, 1080), (1600, 900), (1280, 720))
+#: 帧小了 OCR / 模板都会失准
+MIN_FRAME_WIDTH = 960
+MIN_FRAME_HEIGHT = 540
+#: 原版画面的宽高比（1360x762 ≈ 1.7848）
+FRAME_RATIO = FRAME_WIDTH / FRAME_HEIGHT
+#: 宽高比容差：16:9 的 1920x1080 是 1.7778，差 0.4%，留 6% 空间
+FRAME_RATIO_TOLERANCE = 0.06
 #: 原 MAA 项目的窗口坐标系（顶部 40 行为 Androws 工具栏）
 MAA_WIDTH = 1300
 MAA_HEIGHT = 768
@@ -52,8 +62,15 @@ class DnfBaseTask(BaseTask):
     #: 整帧平均亮度低于这个值就当作彻底黑屏（省电模式休眠实测 2.6）
     SLEEP_DARK_MEAN = 8.0
 
+    #: 「信息」面板的特征文字
+    CHAR_INFO_TEXTS = ('基础属性', '特殊属性值', '套装效果', '信息')
+    #: 左上角标题栏 + 中间弹窗标题合并成一次 OCR 的扫描区
+    PANEL_SCAN_ROI = (0.0, 0.0, 0.75, 0.12)
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        # config_logger() 会重建 stdout handler 并清空过滤器，这里每次任务初始化补一遍
+        apply_log_noise()
         self._enabled_when_started = None
         self.default_config.update({
             'back to town after task': True,
@@ -172,10 +189,8 @@ class DnfBaseTask(BaseTask):
             frame = self.next_frame()
             if frame is not None:
                 height, width = frame.shape[:2]
-                if (width, height) == (FRAME_WIDTH, FRAME_HEIGHT):
-                    return True
-                raise Exception(f'游戏分辨率是 {width}x{height}，本工具只支持 '
-                                f'{FRAME_WIDTH}x{FRAME_HEIGHT}，请在 Androws 设置中恢复默认分辨率')
+                self.check_resolution(width, height)
+                return True
             self.sleep(1)
         raise Exception('抓取游戏画面失败，请确认 Androws 模拟器已启动且 DNF 手游正在运行')
 
@@ -227,7 +242,7 @@ class DnfBaseTask(BaseTask):
         """
         if not keycode.startswith('KEYCODE_'):
             keycode = f'KEYCODE_{keycode}'
-        self.adb_shell(f'input -d {DISPLAY_ID} keyevent {keycode}')
+        self.adb_shell(f'input -d {display_for_input()} keyevent {keycode}')
 
     def press_enter(self):
         """按回车：提交并收起安卓输入法（聊天输入后必须走这一步）。"""
@@ -252,15 +267,60 @@ class DnfBaseTask(BaseTask):
         return self.box_of_screen(x, y, width=w, height=h, name=name)
 
     # ------------------------------------------------------------------ 帧与设备
+    def frame_size(self):
+        """当前游戏画面的分辨率 (宽, 高)。"""
+        try:
+            frame = self.frame
+        except Exception:  # noqa: BLE001 - 没有 executor 的离线测试会抛异常
+            frame = None
+        if frame is not None and getattr(frame, 'ndim', 0) >= 2:
+            height, width = frame.shape[:2]
+            if width and height:
+                return int(width), int(height)
+        try:
+            width, height = int(self.width), int(self.height)
+            if width and height:
+                return width, height
+        except Exception:  # noqa: BLE001
+            pass
+        return FRAME_WIDTH, FRAME_HEIGHT
+
+    @property
+    def frame_width(self):
+        return self.frame_size()[0]
+
+    @property
+    def frame_height(self):
+        return self.frame_size()[1]
+
+    def check_resolution(self, width=None, height=None):
+        """校验画面分辨率：允许任意 16:9 附近的横屏分辨率（1360x762 / 1920x1080 …）。"""
+        if width is None or height is None:
+            width, height = self.frame_size()
+        width, height = int(width), int(height)
+        if width < MIN_FRAME_WIDTH or height < MIN_FRAME_HEIGHT or width <= height:
+            raise Exception(f'游戏分辨率 {width}x{height} 太小或方向不对，'
+                            f'请在 Androws 设置里改成横屏 16:9（如 1920x1080）')
+        ratio = width / height
+        if abs(ratio - FRAME_RATIO) > FRAME_RATIO_TOLERANCE:
+            raise Exception(f'游戏分辨率 {width}x{height}（宽高比 {ratio:.3f}）和原版 '
+                            f'{FRAME_WIDTH}x{FRAME_HEIGHT}（{FRAME_RATIO:.3f}）差别太大，'
+                            f'请在 Androws 设置里改成 16:9 的横屏分辨率（1920x1080 / 1360x762）')
+        if (width, height) != (FRAME_WIDTH, FRAME_HEIGHT):
+            last = getattr(self, '_logged_frame_size', None)
+            if last != (width, height):
+                self._logged_frame_size = (width, height)
+                self.log_info(f'当前游戏分辨率 {width}x{height}，按 {FRAME_WIDTH}x{FRAME_HEIGHT} '
+                              f'的模板比例自动适配')
+        return width, height
+
     def refresh_frame(self):
         """抓一帧并检查分辨率与游戏是否在前台。"""
         frame = self.next_frame()
         if frame is None:
             raise Exception('抓取游戏画面失败，请确认 Androws 模拟器已启动且 DNF 手游正在运行')
         height, width = frame.shape[:2]
-        if (width, height) != (FRAME_WIDTH, FRAME_HEIGHT):
-            raise Exception(f'游戏分辨率是 {width}x{height}，本工具只支持 {FRAME_WIDTH}x{FRAME_HEIGHT}，'
-                            f'请在 Androws 设置中恢复默认分辨率')
+        self.check_resolution(width, height)
         return frame
 
     # ------------------------------------------------------------------ 界面判断
@@ -276,10 +336,51 @@ class DnfBaseTask(BaseTask):
         self.click_box(found, relative_x=relative_x, relative_y=relative_y, after_sleep=after_sleep)
         return True
 
+    def click_found(self, found, label=None, relative_x=0.5, relative_y=0.5, after_sleep=1.0):
+        """点中识别到的目标，并把中文标签写进框架那条点击日志。
+
+        ok-script 的 ``click_box`` 会打印 ``left_click <box.name> (x, y)``，所以给 Box 换个
+        中文名字就足够说明「点了什么」，不必再单独 ``log_info('点「X」 @(x, y)')`` 打一遍重复行。
+        """
+        if found is None:
+            return False
+        if label:
+            try:
+                found.name = label
+            except Exception:  # pragma: no cover - Box 理论上可写，兜底不影响点击
+                pass
+        return self.click_box(found, relative_x=relative_x, relative_y=relative_y, after_sleep=after_sleep)
+
     def ocr_match(self, match, box=None, threshold=0):
         """OCR 并在结果里找匹配项，返回第一个 Box 或 None。"""
         found = self.ocr(box=box, match=match, threshold=threshold)
         return found[0] if found else None
+
+    def ocr_texts(self, roi, name=None):
+        """对一块区域只做**一次** OCR，返回 ``[(文本, Box), ...]``。
+
+        大区域 OCR 一次约 0.5s，逐条文字各 OCR 一遍会成倍变慢，所以需要在一堆文字里
+        找关键词时统一走这里。
+        """
+        boxes = self.ocr(box=self.box_rel(roi, name=name))
+        return [(box.name or '', box) for box in boxes]
+
+    def wait_for(self, getter, timeout=3.0, interval=0.2):
+        """反复抓帧并调用 ``getter()``，返回第一个真值；超时返回最后一次结果。
+
+        比「固定 sleep + 重试 6 次」快得多：界面一就绪立刻返回。
+        """
+        deadline = time.time() + timeout
+        result = None
+        while True:
+            self.check_stop()
+            self.next_frame()
+            result = getter()
+            if result:
+                return result
+            if time.time() >= deadline:
+                return result
+            self.sleep(interval)
 
     def is_town(self):
         """是否为城镇主界面（对齐 MAA 版 _is_town_ui，阈值按 1360x762 实机得分调整）。"""
@@ -327,12 +428,13 @@ class DnfBaseTask(BaseTask):
         return False
 
     def is_char_info_panel(self):
-        """「信息」面板是否打开（左上角误点会打开它，且它不响应返回键）。"""
-        box = self.box_maa(0, 0, MAA_WIDTH, MAA_HEIGHT)
-        for text in ('信息', '基础属性', '特殊属性值', '套装效果'):
-            if self.ocr_match(text, box=box):
-                return True
-        return False
+        """「信息」面板是否打开（左上角误点会打开它，且它不响应返回键）。
+
+        整帧 OCR 一次约 0.5s，原来是「4 条文字各 OCR 一遍」，最坏要 2s 以上；这里合并成一次。
+        """
+        boxes = self.ocr(box=self.box_maa(0, 0, MAA_WIDTH, MAA_HEIGHT))
+        text = ''.join(box.name or '' for box in boxes)
+        return any(hint in text for hint in self.CHAR_INFO_TEXTS)
 
     def dismiss_char_info_panel(self):
         if not self.is_char_info_panel():
@@ -383,7 +485,8 @@ class DnfBaseTask(BaseTask):
         if not self.is_char_panel():
             return False
         self.log_info('关闭「挑战进度」面板')
-        self.click_relative(0.941, 0.105, after_sleep=1.0)
+        self.click_relative(0.941, 0.105, after_sleep=0.3)
+        self.wait_for(lambda: not self.is_char_panel(), timeout=1.8, interval=0.25)
         return True
 
     def current_panel_title(self):
@@ -394,14 +497,19 @@ class DnfBaseTask(BaseTask):
         返回位置」就不会乱点。
         """
         # 弹窗盖在别的界面上，先认弹窗标题，否则会被底下的「背包」标题骗到
-        text = ''.join(box.name for box in self.ocr(box=self.box_rel(self.PANEL_MODAL_TITLE_ROI)))
-        for title in self.PANEL_MODAL_TITLES:
-            if title in text:
-                return title
-        text = ''.join(box.name for box in self.ocr(box=self.box_rel(self.PANEL_TITLE_ROI)))
-        for title in self.PANEL_TITLES:
-            if title in text:
-                return title
+        boxes = self.ocr_texts(self.PANEL_SCAN_ROI)
+        # 弹窗标题在画面中间，左上角的普通标题在左边，用坐标区分，只 OCR 一次
+        modal_left = self.frame_width * self.PANEL_MODAL_TITLE_ROI[0] - 6
+        for text, box in boxes:
+            if box.x >= modal_left:
+                for title in self.PANEL_MODAL_TITLES:
+                    if title in text:
+                        return title
+        for text, box in boxes:
+            if box.x < modal_left:
+                for title in self.PANEL_TITLES:
+                    if title in text:
+                        return title
         return None
 
     def close_panel(self):
@@ -410,12 +518,24 @@ class DnfBaseTask(BaseTask):
         if title is None:
             return False
         x, y = self.PANEL_CLOSE_XY if title in self.PANEL_MODAL_TITLES else self.PANEL_BACK_XY
-        self.log_info(f'关闭「{title}」界面 @({round(x * FRAME_WIDTH)}, {round(y * FRAME_HEIGHT)})')
-        self.click_relative(x, y, after_sleep=0.9)
+        width, height = self.frame_size()
+        self.log_info(f'关闭「{title}」界面 @({round(x * width)}, {round(y * height)})')
+        for _ in range(2):
+            self.click_relative(x, y, after_sleep=0.3)
+            # 等标题消失（通常 0.3–0.8s），比固定 sleep 快，也不会因为动画没结束再点第二次
+            changed = self.wait_for(lambda: self.current_panel_title() != title, timeout=1.2, interval=0.2)
+            if changed:
+                return True
+            # 标题没变：多半是「二级页返回一级页」（商城-特别关注 → 商城首页），再点一次就到了
+            self.log_debug(f'「{title}」界面还在，再点一次返回')
         return True
 
     def ensure_return_to_town(self, max_tries=5):
-        """离开商城 / 背包 / 邮件 / 聊天等界面，直到看见城镇主界面。"""
+        """离开商城 / 背包 / 邮件 / 聊天等界面，直到看见城镇主界面。
+
+        顺序上把「认标题点返回」放在前面、「整帧 OCR 找信息面板」放在最后：后者一次约 0.5s，
+        每轮都跑会让收尾慢一倍。
+        """
         for attempt in range(max_tries):
             self.check_stop()
             self.refresh_frame()
@@ -427,17 +547,17 @@ class DnfBaseTask(BaseTask):
                 return True
             if self.close_char_panel():
                 continue
-            if self.dismiss_char_info_panel():
-                self.sleep(0.6)
-                continue
             if self.close_panel():
                 continue
+            if self.dismiss_char_info_panel():
+                self.sleep(0.4)
+                continue
             if attempt % 2 == 0:
-                self.sleep(0.5)
+                self.sleep(0.4)
             else:
                 self.log_debug('按返回键退出当前界面')
                 self.press_back()
-                self.sleep(0.7)
+                self.sleep(0.6)
         self.refresh_frame()
         return self.is_town()
 

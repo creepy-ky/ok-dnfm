@@ -17,6 +17,7 @@ import numpy as np
 from ok import Icon
 
 from src.dnf import daily_state
+from src.dnf.androws import display_for_input
 from src.tasks.DnfBaseTask import DnfBaseTask
 
 #: 城镇右上角「商城」入口所在区域 (x, y, 宽, 高)
@@ -73,22 +74,19 @@ class DnfShopSpecialFollowTask(DnfBaseTask):
             self.refresh_frame()
             found = self.ocr_match('商城', box=self.box_rel(MALL_ENTRY_ROI))
             if found is not None:
-                self.log_info(f'点商城入口 @{found.center()}')
-                self.click_box(found, after_sleep=1.8)
+                self.click_found(found, '商城入口', after_sleep=0.6)
                 return True
             if attempt == 0:
                 # 范围可能因为界面缩放而变化，退一步在整个顶部栏里找
                 for roi in ((0.45, 0.0, 0.55, 0.14), (0.30, 0.0, 0.70, 0.16)):
                     found = self.ocr_match('商城', box=self.box_rel(roi))
                     if found is not None:
-                        self.log_info(f'点商城入口 @{found.center()}')
-                        self.click_box(found, after_sleep=1.8)
+                        self.click_found(found, '商城入口', after_sleep=0.6)
                         return True
                 found = self.find_tpl('mall_entry', box=self.box_maa(800, 0, 500, 180, pad=0.02),
                                       threshold=0.55)
                 if found is not None:
-                    self.log_info(f'点商城图标 @{found.center()}')
-                    self.click_box(found, after_sleep=1.8)
+                    self.click_found(found, '商城图标', after_sleep=0.6)
                     return True
             self.sleep(1.0)
         self.log_warning('没找到城镇的「商城」入口')
@@ -97,21 +95,23 @@ class DnfShopSpecialFollowTask(DnfBaseTask):
     def ensure_mall_open(self, max_tries=4):
         """确保进入商城界面。"""
         for attempt in range(max_tries):
-            self.refresh_frame()
             if self.is_mall():
                 return True
             if self.is_event_modal():
                 self.log_info('关掉活动弹窗')
-                self.executor.device_manager.shell('input -d 2 keyevent KEYCODE_ESCAPE')
-                self.sleep(0.8)
+                self.executor.device_manager.shell(
+                    f'input -d {display_for_input()} keyevent KEYCODE_ESCAPE')
+                self.sleep(0.6)
                 continue
             if not self.is_town():
                 self.ensure_return_to_town(3)
                 continue
             if not self.tap_mall_entry():
                 return False
-            self.sleep(0.6 + 0.5 * attempt)
-        self.refresh_frame()
+            # 点完就轮询，命中立刻返回，不做固定 sleep
+            if self.wait_for(self.is_mall, timeout=4.0, interval=0.25):
+                return True
+        self.next_frame()
         ok = self.is_mall()
         if not ok:
             self.log_warning('没能进入商城界面')
@@ -129,8 +129,7 @@ class DnfShopSpecialFollowTask(DnfBaseTask):
             self.refresh_frame()
             found = self.ocr_match('特别关注', box=self.box_rel(LEFT_MENU_ROI))
             if found is not None:
-                self.log_info(f'打开「特别关注」页签 @{found.center()}')
-                self.click_box(found, after_sleep=1.5)
+                self.click_found(found, '特别关注', after_sleep=1.5)
                 return True
             if attempt < max_swipes:
                 self.scroll_left_menu()
@@ -156,8 +155,7 @@ class DnfShopSpecialFollowTask(DnfBaseTask):
         for roi in CONFIRM_ROIS:
             found = self.ocr_match('确认', box=self.box_rel(roi))
             if found is not None and found.center()[0] > self.width * 0.45:
-                self.log_debug(f'OCR 命中「确认」 @{found.center()}')
-                self.click_box(found, after_sleep=0.9)
+                self.click_found(found, '确认购买', after_sleep=0.9)
                 return True
         return False
 
@@ -166,19 +164,16 @@ class DnfShopSpecialFollowTask(DnfBaseTask):
         gray, found = self.detect_buy_button()
         if found is None:
             return False, '找不到「购买」按钮'
-        self.log_info(f'「购买」按钮 @{found.center()} 灰色={gray}')
         if gray:
             return True, '「购买」按钮为灰色（今日已购买或暂无可买）'
         if self.dry_run:
+            self.log_info(f'「购买」按钮可点 @{found.center()}，演练模式不点')
             return True, '演练模式：检测到可购买，但未点击购买'
-        self.click_box(found, after_sleep=0.9)
-        for _ in range(4):
-            self.refresh_frame()
-            if self.tap_confirm_if_present():
-                return True, '已购买并确认'
-            if self.has_empty_tip():
-                return True, '暂无可以购买的特别关注道具'
-            self.sleep(0.5)
+        self.click_found(found, '购买', after_sleep=0.9)
+        if self.wait_for(self.tap_confirm_if_present, timeout=3.0, interval=0.3):
+            return True, '已购买并确认'
+        if self.has_empty_tip():
+            return True, '暂无可以购买的特别关注道具'
         return False, '点了购买但没等到确认弹窗'
 
     # ------------------------------------------------------------------ 主流程

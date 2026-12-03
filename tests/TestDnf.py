@@ -5,15 +5,16 @@
 """
 
 import json
+import logging
 import os
 import re
 import tempfile
 import unittest
 from unittest import mock
 
-from src.dnf import daily_state
+from src.dnf import daily_state, log_noise
 from src.dnf.regions import REGIONS
-from src.tasks.DnfBaseTask import FRAME_HEIGHT, FRAME_WIDTH, MAA_GAME_HEIGHT, MAA_GAME_TOP, MAA_WIDTH
+from src.tasks.DnfBaseTask import DnfBaseTask, FRAME_HEIGHT, FRAME_WIDTH, MAA_GAME_HEIGHT, MAA_GAME_TOP, MAA_WIDTH
 
 
 def maa_to_frame(x, y):
@@ -250,6 +251,126 @@ class TestI18n(unittest.TestCase):
                 with open(mo_path, 'rb') as file:
                     translation = gettext.GNUTranslations(file)
                 self.assertTrue(translation.gettext('切换-下个角色'))
+
+
+class TestDismantleConfirmStatus(unittest.TestCase):
+    """分解确认环节必须区分「真分解了 / 没装备可分解 / 根本没弹窗」。"""
+
+    def _make_task(self):
+        from types import SimpleNamespace
+
+        from src.tasks import dnf_dismantle as module
+
+        class _StubTask(module.DnfDismantleTask):
+            # width/height/frame 在基类是只读 property，这里用类属性盖掉
+            width = FRAME_WIDTH
+            height = FRAME_HEIGHT
+            frame = None
+
+        task = object.__new__(_StubTask)
+        task.next_frame = lambda *args, **kwargs: None
+        task.sleep = lambda *args, **kwargs: None
+        task.check_stop = lambda *args, **kwargs: None
+        task.log_info = lambda *args, **kwargs: None
+        task.log_warning = lambda *args, **kwargs: None
+        task.log_debug = lambda *args, **kwargs: None
+        task.screenshot = lambda *args, **kwargs: None
+        task.box_rel = lambda roi, name=None, pad=0.0: SimpleNamespace(
+            x=0, y=0, width=10, height=10)
+        return task, module, SimpleNamespace
+
+    def test_nothing_when_page_says_no_items(self):
+        task, module, _ = self._make_task()
+        task.ocr_match = lambda match, box=None, threshold=0: (
+            mock.Mock(name='box', center=lambda: (604, 370))
+            if isinstance(match, str) and '没有可选择' in match else None)
+        with mock.patch.object(module, 'FIRST_CONFIRM_TIMEOUT', 0.05):
+            self.assertEqual(task.confirm_layers(), 'nothing')
+
+    def test_unknown_when_no_dialog_appears(self):
+        task, module, _ = self._make_task()
+        task.ocr_match = lambda match, box=None, threshold=0: None
+        with mock.patch.object(module, 'FIRST_CONFIRM_TIMEOUT', 0.05):
+            self.assertEqual(task.confirm_layers(), 'unknown')
+
+    def test_done_when_confirm_clicked(self):
+        task, module, _ = self._make_task()
+        clicked = []
+        confirm = mock.Mock(name='confirm', center=lambda: (800, 600))
+        queue = [confirm, None, None, None]
+
+        def fake_ocr(match, box=None, threshold=0):
+            return queue.pop(0) if queue else None
+
+        task.ocr_match = fake_ocr
+        task.click_box = lambda box, *args, **kwargs: clicked.append(box)
+        with mock.patch.object(module, 'FIRST_CONFIRM_TIMEOUT', 0.05):
+            self.assertEqual(task.confirm_layers(quiet=0.01), 'done')
+        self.assertEqual(len(clicked), 1)
+
+
+class TestLogNoise(unittest.TestCase):
+    """GUI 日志页只保留有用的任务日志。"""
+
+    def _record(self, message, thread='TaskExecutor'):
+        record = logging.LogRecord('ok.demo', logging.INFO, 'demo.py', 1, message, None, None)
+        record.threadName = thread
+        return record
+
+    def test_framework_noise_is_dropped(self):
+        noise = log_noise.NoiseFilter()
+        for message in (
+                'FeatureSet:read_from_json D:\\WorkSpace\\ok-dnfm\\assets',
+                'screenshot:remove_old_files D:\\WorkSpace\\ok-dnfm\\screenshots',
+                'handler:handler stopping RefreshAdb',
+                'MainWindow:Window geometry updated: 1200x800',
+                'DeviceManager:adb_connect already connected emulator-5554',
+                'pyappify_startup:get_startup_version_change from_version='):
+            self.assertFalse(noise.filter(self._record(message)), message)
+
+    def test_ocr_init_keeps_only_summary(self):
+        noise = log_noise.NoiseFilter()
+        thread = log_noise.OCR_INIT_THREAD
+        self.assertFalse(noise.filter(self._record("init onnxocr {'use_openvino': True}", thread)))
+        self.assertTrue(noise.filter(self._record('start init default ocr', thread)))
+        self.assertTrue(noise.filter(self._record('default ocr init end, cost: 0.96s', thread)))
+
+    def test_task_lines_are_kept(self):
+        noise = log_noise.NoiseFilter()
+        for message in (
+                'DnfShopSpecialFollowTask:left_click 商城入口 (985, 75) after_sleep 0.6',
+                'DnfDismantleTask:left_click 确认（第 2 层） (779, 476) after_sleep 0.45',
+                'DnfBatchDailyTask:===== [3] 谏训语诫谈 开始跑日常：[商城, 喊话, 邮件, 神秘, 分解] =====',
+                'Use adb capture {\'address\': \'emulator-5554\'}'):
+            self.assertTrue(noise.filter(self._record(message)), message)
+
+    def test_long_line_is_truncated(self):
+        noise = log_noise.NoiseFilter()
+        record = self._record("ok:ok-script init 1.1.0 config: {'a': 1}" + 'x' * 500)
+        self.assertTrue(noise.filter(record))
+        self.assertLessEqual(len(record.getMessage()), log_noise.MAX_MESSAGE_CHARS + 2)
+
+
+class TestResolution(unittest.TestCase):
+    """分辨率适配：16:9 附近都接受，方向或比例不对才报错。"""
+
+    def setUp(self):
+        self.task = object.__new__(DnfBaseTask)
+        self.task.log_info = lambda message: None
+
+    def test_reference_and_1080p_pass(self):
+        for width, height in ((1360, 762), (1920, 1080), (1600, 900), (1280, 720)):
+            self.assertEqual(self.task.check_resolution(width, height), (width, height))
+
+    def test_portrait_or_small_rejected(self):
+        with self.assertRaises(Exception):
+            self.task.check_resolution(1080, 1920)
+        with self.assertRaises(Exception):
+            self.task.check_resolution(800, 600)
+
+    def test_odd_ratio_rejected(self):
+        with self.assertRaises(Exception):
+            self.task.check_resolution(1024, 768)
 
 
 if __name__ == '__main__':

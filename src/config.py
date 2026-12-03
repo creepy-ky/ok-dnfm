@@ -1,6 +1,7 @@
 import os
 
 from src.dnf.androws import install as install_androws
+from src.dnf.log_noise import install as install_log_noise
 
 
 def _disable_pyappify_update_check():
@@ -27,8 +28,10 @@ def _disable_pyappify_update_check():
 # 必须先打上 Androws 的 adb 适配补丁（5038 端口 + display 2），再让 ok-script 初始化设备
 install_androws()
 _disable_pyappify_update_check()
+# 必须在 ok-script 建日志 handler 之前挂上过滤器，启动阶段（配置 dump、OCR 初始化）的噪音也能滤掉
+install_log_noise()
 
-version = "1.1.0"
+version = "1.2.0"
 # 上传时由 scripts/bump_version.py 与 pyproject.toml 同步，打包时 PyAppify 也可能覆盖
 
 gui_config = {
@@ -68,7 +71,7 @@ config = {
     'supported_resolution': {
         'ratio': '16:9',
         'min_size': (1280, 720),
-        'resize_to': [(1360, 762)],
+        'resize_to': [(1920, 1080), (1360, 762)],
     },
     'screenshots_folder': "screenshots",
     'gui_title': 'DNF 手游助手',
