@@ -7,7 +7,10 @@ ok-script 默认假设目标是 127.0.0.1:5037 的普通 adb 设备，截图与�
   因此端口由 :func:`discover_port` 自动探测：adb host 协议握手 + ``adb devices`` 校验，
   结果记在 ``configs/adb_port.json``，也可用环境变量 ``DNFM_ADB_PORT`` 强制指定；
 * ``screencap -p`` 不加 ``-d 2`` 只能抓到 480x320 的安卓桌面，必须 ``screencap -p -d 2``（1360x762）；
-* ``input tap`` 也必须带 ``-d 2``，并且坐标与截图坐标 **1:1 恒等**。
+* ``input tap`` 也必须带 ``-d 2``，并且坐标与截图坐标 **1:1 恒等**；
+* Androws 重启 adb server 后有时**不会自动把设备挂上来**（5038 上 daemon 活着、
+  ``adb devices`` 却是空的，界面显示「未选择游戏」）：此时用虚拟机里 adbd 的
+  5555 端口手动 ``adb connect`` 一次即可恢复（虚拟机 IP 从 AndrowsVfs 的 SSH 连接里取）。
 
 因此本模块在 ``ok.OK(...).start()`` 之前打补丁：把 ok-script 的 adb 客户端指向探测到的端口，
 把截图和所有输入指令都补上 ``-d 2``。所有适配都集中在 :func:`install`。
@@ -174,6 +177,84 @@ def adb_devices(port, timeout=10.0):
     return devices
 
 
+#: Androws 虚拟机（Android）里 adbd 监听的端口
+GUEST_ADB_PORT = 5555
+#: 手动 adb connect 的节流状态：设备列表为空时最多每 5s 尝试一次，别把刷新拖慢
+_CONNECT_STATE = {'ts': 0.0}
+_CONNECT_INTERVAL = 5.0
+
+
+def _tcp_open(host, port, timeout=0.4):
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def guest_candidates():
+    """和 Androws 虚拟机同网段的候选 IP（用来手动 adb connect）。
+
+    Androws 的 adb server 有时不会自动把设备挂上来（重启模拟器/adb 之后最常见）：
+    daemon 在 5038 上活着，``adb devices`` 却是空的，界面就显示「未选择游戏」。
+    此时虚拟机里的 adbd 仍然在 5555 上等着，只是没人去连。
+
+    虚拟机 IP 不用猜：AndrowsVfs 会一直保持一条到虚拟机的 SSH(22) 连接，
+    从 netstat 里读它的对端地址即可。也可以用环境变量 ``DNFM_GUEST_IP`` 强制指定。
+    """
+    override = (os.getenv('DNFM_GUEST_IP') or '').strip()
+    if override:
+        return [override]
+    hosts = []
+    for line in _run_text(['netstat', '-ano', '-p', 'tcp']).splitlines():
+        parts = line.split()
+        if len(parts) < 5 or parts[3] != 'ESTABLISHED':
+            continue
+        host, _, port = parts[2].rpartition(':')
+        if port != '22' or not host.startswith('192.168.'):
+            continue
+        if host not in hosts:
+            hosts.append(host)
+    return hosts
+
+
+def _has_dnf(port, serial):
+    text = _run_text(
+        [adb_path(), '-P', str(port), '-s', serial, 'shell', f'pm path {DNF_PACKAGE}'], timeout=10.0)
+    return 'package:' in text
+
+
+def connect_guest(port):
+    """设备列表为空时，用 ``adb connect <虚拟机IP>:5555`` 把游戏挂回来。
+
+    只在 5555 真的连得上、而且连上之后确认装了 DNF 才保留设备，避免留下不相干的设备。
+    """
+    for host in guest_candidates():
+        if not _tcp_open(host, GUEST_ADB_PORT):
+            continue
+        address = f'{host}:{GUEST_ADB_PORT}'
+        _run_text([adb_path(), '-P', str(port), 'connect', address], timeout=10.0)
+        online = [serial for serial, state in adb_devices(port) if state == 'device']
+        if address not in online:
+            continue
+        if _has_dnf(port, address):
+            _log(f'adb 没有自动挂载设备，已手动连接 {address}')
+            return True
+        _run_text([adb_path(), '-P', str(port), 'disconnect', address], timeout=8.0)
+    return False
+
+
+def _autoconnect(port):
+    """设备列表为空时按节流手动连一次虚拟机，返回「这次是否真的连上了新设备」。"""
+    now = time.time()
+    if now - _CONNECT_STATE.get('ts', 0.0) < _CONNECT_INTERVAL:
+        return False
+    _CONNECT_STATE['ts'] = now
+    if adb_devices(port):
+        return False
+    return connect_guest(port)
+
+
 def _port_score(port):
     """给候选端口打分：有 DNF 设备最好，其次有任何在线设备。"""
     devices = adb_devices(port)
@@ -256,13 +337,15 @@ def server_alive(port=None):
 
 
 def ensure_server(timeout=15.0):
-    """确保 Androws 的 adb server 在跑，返回它的端口（找不到返回 None）。
+    """确保 Androws 的 adb server 在跑并有设备，返回它的端口（找不到返回 None）。
 
     模拟器重启、adb server 被结束之后 ``iter_device()`` 只会返回空列表，界面就会显示
-    「未选择游戏」。这里先自动探测已有端口；一个都没有时才用 Androws 自带的 adb.exe 拉起 daemon。
+    「未选择游戏」。这里先自动探测已有端口；端口在但设备列表为空时手动 ``adb connect``
+    （见 :func:`connect_guest`）；一个端口都没有时才用 Androws 自带的 adb.exe 拉起 daemon。
     """
     port = discover_port()
     if port:
+        _autoconnect(port)
         return port
     try:
         subprocess.Popen(
@@ -279,6 +362,7 @@ def ensure_server(timeout=15.0):
             # daemon 刚起来时设备列表可能还是 offline，给它一点时间握手
             time.sleep(0.8)
             _remember_port(DEFAULT_ADB_PORT)
+            _autoconnect(DEFAULT_ADB_PORT)
             return DEFAULT_ADB_PORT
         time.sleep(0.3)
     return None
@@ -291,6 +375,13 @@ def pick_device(client):
         devices = list(client.iter_device())
     except Exception:
         return None
+    if not devices:
+        # daemon 在、设备却没挂上来（模拟器重启后很常见）：手动连一次虚拟机再看
+        if _autoconnect(_PORT_STATE.get('port') or DEFAULT_ADB_PORT):
+            try:
+                devices = list(client.iter_device())
+            except Exception:
+                return None
     if not devices:
         return None
     for device in devices:

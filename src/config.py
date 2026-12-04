@@ -31,7 +31,7 @@ _disable_pyappify_update_check()
 # 必须在 ok-script 建日志 handler 之前挂上过滤器，启动阶段（配置 dump、OCR 初始化）的噪音也能滤掉
 install_log_noise()
 
-version = "1.2.0"
+version = "1.2.1"
 # 上传时由 scripts/bump_version.py 与 pyproject.toml 同步，打包时 PyAppify 也可能覆盖
 
 gui_config = {

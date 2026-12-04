@@ -66,6 +66,12 @@ class DnfBaseTask(BaseTask):
     CHAR_INFO_TEXTS = ('基础属性', '特殊属性值', '套装效果', '信息')
     #: 左上角标题栏 + 中间弹窗标题合并成一次 OCR 的扫描区
     PANEL_SCAN_ROI = (0.0, 0.0, 0.75, 0.12)
+    #: 「购买成功 / 获得道具」这类居中提示框的扫描区（只有一个确认键，没有取消键）
+    POPUP_ROI = (0.28, 0.20, 0.44, 0.62)
+    #: 弹窗里出现这些词说明是「二次确认」框，绝不盲点确认键，交给返回键处理
+    POPUP_DANGER_TEXTS = ('取消', '确认', '分解', '购买', '出售', '丢弃', '使用', '删除')
+    #: 提示框上可以直接点的确认按钮文字
+    POPUP_OK_TEXTS = ('确定', '知道了')
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -530,11 +536,52 @@ class DnfBaseTask(BaseTask):
             self.log_debug(f'「{title}」界面还在，再点一次返回')
         return True
 
-    def ensure_return_to_town(self, max_tries=5):
+    def dismiss_result_popup(self):
+        """点掉「购买成功 / 获得道具」这类居中提示框上的「确定」。
+
+        商城点完「确认购买」会弹一个居中的结果框，它把左上角的「商城」标题盖住，导致
+        :meth:`current_panel_title` 返回 None、:meth:`close_panel` 直接不做任何动作，
+        收尾就卡在商城里（表现为「任务结束但没回到城镇界面」）。
+
+        为了不误点破坏性操作，只要弹窗里同时出现「取消 / 确认 / 分解 / 购买…」这类字眼
+        （说明是二次确认框），这里一律不点，交给返回键。
+        """
+        boxes = self.ocr(box=self.box_rel(self.POPUP_ROI))
+        names = [(box.name or '').strip() for box in boxes]
+        for name in names:
+            if any(danger in name for danger in self.POPUP_DANGER_TEXTS):
+                return False
+        for box, name in zip(boxes, names):
+            if name in self.POPUP_OK_TEXTS:
+                self.log_info(f'关闭提示框「{name}」')
+                self.click_found(box, name, after_sleep=0.8)
+                return True
+        return False
+
+    def tap_known_back_buttons(self):
+        """标题 OCR 认不出来时的兜底：用「商城 / 神秘商店」的返回箭头模板点左上角。"""
+        for name, roi, threshold in (('mall_back', (0, 0, 360, 160), 0.55),
+                                     ('mystic_back', (0, 0, 286, 138), 0.78)):
+            found = self.find_tpl(name, box=self.box_maa(*roi), threshold=threshold)
+            if found is not None:
+                self.log_info(f'按模板「{name}」返回城镇')
+                self.click_found(found, name, after_sleep=0.8)
+                return True
+        return False
+
+    def ensure_return_to_town(self, max_tries=6):
         """离开商城 / 背包 / 邮件 / 聊天等界面，直到看见城镇主界面。
 
-        顺序上把「认标题点返回」放在前面、「整帧 OCR 找信息面板」放在最后：后者一次约 0.5s，
-        每轮都跑会让收尾慢一倍。
+        之前是 ``attempt % 2 == 0`` 只 sleep、奇数轮才按返回键，3 次尝试实际只按了 1 次
+        返回键；商城「确认购买」后的结果弹窗又把标题遮住，于是 3 轮全部空转，直接报
+        「任务结束但没回到城镇界面」。现在每轮都真的做动作，顺序：
+
+        1. 认标题点该界面的返回箭头（二级页会自动连点两次）；
+        2. 标题认不出来时，用「商城 / 神秘商店」返回箭头的模板硬点左上角
+           （实测游戏的 ``KEYCODE_BACK`` 在商城里经常被吞掉，模板更好使）；
+        3. 关「挑战进度」选角面板 / 「信息」面板；
+        4. 点掉居中提示框的「确定」（带「取消」的二次确认框一律不点）；
+        5. 最后才按返回键。
         """
         for attempt in range(max_tries):
             self.check_stop()
@@ -549,16 +596,25 @@ class DnfBaseTask(BaseTask):
                 continue
             if self.close_panel():
                 continue
+            if self.tap_known_back_buttons():
+                # 标题被弹窗盖住时，靠左上角返回箭头的模板硬点一下（实测这招才真的管用，
+                # 游戏的 KEYCODE_BACK 在商城里经常被吞掉）
+                self.sleep(0.4)
+                continue
             if self.dismiss_char_info_panel():
                 self.sleep(0.4)
                 continue
-            if attempt % 2 == 0:
-                self.sleep(0.4)
-            else:
-                self.log_debug('按返回键退出当前界面')
-                self.press_back()
-                self.sleep(0.6)
+            if self.dismiss_result_popup():
+                continue
+            self.log_debug(f'按返回键退出当前界面（第 {attempt + 1} 次）')
+            self.press_back()
+            self.sleep(0.8)
         self.refresh_frame()
+        if self.is_town():
+            return True
+        if self.tap_known_back_buttons():
+            self.sleep(0.8)
+            self.refresh_frame()
         return self.is_town()
 
     # ------------------------------------------------------------------ 任务收尾
@@ -585,8 +641,9 @@ class DnfBaseTask(BaseTask):
             self.log_info('已停止，跳过回城收尾')
             return False
         if self.config_value('back to town after task', True):
-            if not self.ensure_return_to_town(3):
-                self.log_warning('任务结束但没回到城镇界面')
+            if not self.ensure_return_to_town(4):
+                title = self.current_panel_title()
+                self.log_warning(f'任务结束但没回到城镇界面（当前界面：{title or "未知"}）')
         return True
 
 

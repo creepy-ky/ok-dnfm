@@ -13,7 +13,7 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from src.dnf.androws import DEFAULT_ADB_PORT, adb_path, discover_port  # noqa: E402
+from src.dnf.androws import DEFAULT_ADB_PORT, adb_devices, adb_path, discover_port  # noqa: E402
 
 DISPLAY_ID = "2"
 PROBE = os.path.join(ROOT, ".probe")
@@ -29,8 +29,11 @@ def find_adb():
 
 
 def shot(adb, port):
-    out = subprocess.run([adb, "-P", str(port), "-s", "emulator-5554", "exec-out",
-                          f"screencap -p -d {DISPLAY_ID}"],
+    # serial 不一定叫 emulator-5554：adb connect 挂上来的设备是 <虚拟机IP>:5555
+    online = [serial for serial, state in adb_devices(port) if state == "device"]
+    serial = "emulator-5554" if "emulator-5554" in online else (online[0] if online else None)
+    args = [adb, "-P", str(port)] + (["-s", serial] if serial else [])
+    out = subprocess.run(args + ["exec-out", f"screencap -p -d {DISPLAY_ID}"],
                          capture_output=True, check=True)
     img = cv2.imdecode(np.frombuffer(out.stdout, np.uint8), cv2.IMREAD_COLOR)
     return img
