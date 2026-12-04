@@ -1,33 +1,98 @@
-"""「角色进度」页：在左侧栏「游戏」分组下查看所有角色的今日日常完成情况。
+"""「角色进度」页：照 ok-bd2 首页的版式展示今天的角色日常进度。
 
-数据来自 ``configs/dnf_state.json``（批量任务与单任务共用），跨天会自动清零，
-所以这里只需要读当天状态，不用自己判断日期。
+版式来自 ok-bd2 的「一键完成日常」：页头一行（标题 + 日期 + 灰色说明 + 重置/刷新）、
+大号数字摘要卡（还剩几项 + 分段进度 + 主按钮），然后左右两栏——左边是角色名单
+（圆形序号 + 完成数标签，默认滚到当前角色），右边是选中角色的五项明细（每项一行
+标题 + 原因 + 状态标签）。
+
+数据仍来自 :mod:`src.dnf.daily_state`：``configs/dnf_state.json`` 由「批量-角色日常」
+和各个单任务共同写入，跨天自动清零，所以这里只读当天状态。
 """
 
 import os
+from datetime import date as date_type
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QBrush, QColor
+from PySide6.QtCore import QPoint, QSize, QTimer, Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView,
+    QFrame,
     QHBoxLayout,
-    QHeaderView,
-    QTableWidget,
-    QTableWidgetItem,
+    QScrollArea,
+    QSizePolicy,
+    QVBoxLayout,
     QWidget,
 )
 
 from ok.core.icons import Icon
-from ok.ui.qt.kit.buttons import Button
-from ok.ui.qt.kit.labels import Label
+from ok.ui.qt.kit import Button, Label, Pill, confirm, show_toast
+from ok.ui.qt.kit.cards import Card as KitCard
+from ok.ui.qt.kit.theme import set_style_property
 from ok.ui.qt.widget.CustomTab import CustomTab
 
 from src.dnf import daily_state
+from src.ui.style.widgets import (
+    DetailRow,
+    Divider,
+    IconBadge,
+    PageHeader,
+    SegmentProgress,
+    StatBlock,
+    StepRow,
+    chip,
+)
+
+WEEKDAYS = ('周一', '周二', '周三', '周四', '周五', '周六', '周日')
+
+#: 五种日常在界面上的状态文案（``marks`` 里的符号决定配色）
+STATE_TEXT = {'done': '已完成', 'fail': '失败或跳过', 'idle': '还没跑'}
 
 
-DONE_COLOR = QColor('#3fa34d')
-FAIL_COLOR = QColor('#d05b5b')
-IDLE_COLOR = QColor('#9a9a9a')
+def _format_date(value) -> str:
+    """``2026-12-04`` → ``12月4日 周五``；解析不了就原样返回。"""
+
+    try:
+        parsed = date_type.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return str(value or '')
+    return f'{parsed.month}月{parsed.day}日 {WEEKDAYS[parsed.weekday()]}'
+
+
+def _mark_state(mark: str) -> str:
+    return {'✓': 'done', '✗': 'fail'}.get(mark, 'idle')
+
+
+def _plain_name(name: str) -> str:
+    """名单里的名字带 ``01.`` 前缀，列表左边已经有序号了，这里把它去掉。"""
+
+    head, _, rest = str(name).partition('.')
+    return rest.strip() if head.isdigit() and rest.strip() else str(name)
+
+
+def _describe(state: str, reason) -> str:
+    """明细行的说明：只在原因里有中文时展示原因，否则退回状态文案。
+
+    有些任务把 OCR 原文或标记键当成原因写进状态（例如 ``char_mail_0_101``），
+    直接显示很怪，所以英文/纯符号的原因一律忽略。
+    """
+
+    text = str(reason or '').strip()
+    if any('\u4e00' <= char <= '\u9fff' for char in text):
+        return text
+    return STATE_TEXT[state]
+
+
+class CharacterList(QScrollArea):
+    """角色列表滚动区。
+
+    只报一个小的 sizeHint：清单有十几二十人，如果按内容总高去报，
+    左边这张卡会硬把整行撑高，右边的明细卡就被拉出一大截空白。
+    """
+
+    def sizeHint(self):
+        hint = super().sizeHint()
+        return QSize(hint.width(), 300)
+
+    def minimumSizeHint(self):
+        return QSize(140, 120)
 
 
 class CharProgressTab(CustomTab):
@@ -35,95 +100,281 @@ class CharProgressTab(CustomTab):
 
     icon = Icon.PEOPLE
 
-    COLUMNS = ('角色',) + tuple(daily_state.LABELS[kind] for kind in daily_state.KINDS) + ('完成',)
-
     @property
     def name(self):
         return '角色进度'
 
     def __init__(self):
         super().__init__()
-        self.summary = Label('', 'secondary')
-        self.hint = Label('✓ 已完成 · ✗ 失败或跳过 · — 今天还没跑 · 点「刷新」重新读取', 'caption')
+        self._rows: list[dict] = []
+        self._rows_by_index: dict[int, StepRow] = {}
+        self._detail_chips: dict[str, Label] = {}
+        self._detail_rows: dict[str, DetailRow] = {}
+        self._selected_index = None
+        self._syncing = False
+        # ok-bd2 的页面比库默认的更紧凑一点，块间距 24 -> 16
+        self.vBoxLayout.setSpacing(16)
 
-        header = QWidget()
-        header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(0, 0, 0, 0)
-        header_layout.setSpacing(12)
-        header_layout.addWidget(self.summary, 1)
-        refresh_button = Button('刷新', variant='secondary', size='small')
-        refresh_button.clicked.connect(self.refresh)
-        header_layout.addWidget(refresh_button)
-        open_button = Button('打开进度表', variant='subtle', size='small')
-        open_button.clicked.connect(self.open_progress_file)
-        header_layout.addWidget(open_button)
+        self.header = PageHeader(
+            '角色进度',
+            subtitle='点任意一行看该角色的五项明细；进度由「批量-角色日常」写入，跨天清零。',
+        )
+        self.reset_button = self.header.add_button('重置今日记录', variant='subtle', size='small', icon='reset')
+        self.reset_button.clicked.connect(self._reset_selected)
+        self.refresh_button = self.header.add_button('刷新', icon='refresh')
+        self.refresh_button.clicked.connect(self.refresh)
+        self.add_widget(self.header)
 
-        self.table = QTableWidget(0, len(self.COLUMNS))
-        self.table.setHorizontalHeaderLabels(list(self.COLUMNS))
-        self.table.verticalHeader().setVisible(False)
-        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        self.table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.table.setAlternatingRowColors(True)
-        self.table.setMinimumHeight(360)
-        self.table.verticalHeader().setDefaultSectionSize(34)
-        header_view = self.table.horizontalHeader()
-        header_view.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for column in range(1, len(self.COLUMNS)):
-            header_view.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
-
-        self.add_widget(header)
-        self.add_card('今日角色进度', self.table)
-        self.add_widget(self.hint)
+        self.add_widget(self._build_summary())
+        self.addLayout(self._build_columns())
         self.refresh()
+
+    # ------------------------------------------------------------- 界面搭法
+    def _card(self, look: str = 'default'):
+        card = KitCard(look=look)
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setSpacing(12)
+        return card, layout
+
+    def _build_summary(self):
+        card, layout = self._card('hero')
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(20)
+        self.summary_figure = StatBlock('0/0', '今日完成')
+        row.addWidget(self.summary_figure, 0, Qt.AlignmentFlag.AlignTop)
+
+        text = QVBoxLayout()
+        text.setContentsMargins(0, 2, 0, 0)
+        text.setSpacing(6)
+        self.summary_title = Label('今日日常', 'subtitle')
+        self.summary_desc = Label('', 'secondary', word_wrap=True)
+        self.summary_progress = SegmentProgress(1, 0)
+        text.addWidget(self.summary_title)
+        text.addWidget(self.summary_desc)
+        text.addSpacing(2)
+        text.addWidget(self.summary_progress)
+        row.addLayout(text, 1)
+
+        self.open_button = Button('打开进度表', variant='primary', icon='folder')
+        self.open_button.clicked.connect(self.open_progress_file)
+        row.addWidget(self.open_button, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addLayout(row)
+        return card
+
+    def _build_columns(self):
+        columns = QHBoxLayout()
+        columns.setContentsMargins(0, 0, 0, 0)
+        columns.setSpacing(16)
+        columns.addWidget(self._build_list_card(), 1)
+        columns.addWidget(self._build_detail_card(), 1)
+        return columns
+
+    def _build_list_card(self):
+        card, layout = self._card()
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(8)
+        head.addWidget(Label('角色名单', 'subtitle'))
+        self.list_meta = Label('', 'caption')
+        head.addWidget(self.list_meta)
+        head.addStretch(1)
+        layout.addLayout(head)
+
+        self.list_area = CharacterList()
+        self.list_area.setFrameShape(QFrame.Shape.NoFrame)
+        self.list_area.setWidgetResizable(True)
+        self.list_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list_area.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        # 让滚动区的 sizeHint 用自己的小尺寸，而不是 19 行内容的总高，
+        # 否则左卡片会硬把整行撑高，右卡片的明细就被拉出一大截空白。
+        self.list_body = QWidget()
+        self.list_layout = QVBoxLayout(self.list_body)
+        self.list_layout.setContentsMargins(0, 0, 0, 0)
+        self.list_layout.setSpacing(2)
+        self.list_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.list_area.setWidget(self.list_body)
+        # 滚动区自己不画底色，卡片的面色直接透出来（深色主题下这一点尤其明显）
+        for widget in (self.list_area, self.list_area.viewport(), self.list_body):
+            widget.setAutoFillBackground(False)
+        layout.addWidget(self.list_area, 1)
+        return card
+
+    def _build_detail_card(self):
+        card, layout = self._card()
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(12)
+        head.addWidget(IconBadge('users', 30), 0, Qt.AlignmentFlag.AlignTop)
+        text = QVBoxLayout()
+        text.setContentsMargins(0, 0, 0, 0)
+        text.setSpacing(2)
+        self.detail_name = Label('—', 'subtitle')
+        self.detail_meta = Label('', 'caption')
+        text.addWidget(self.detail_name)
+        text.addWidget(self.detail_meta)
+        head.addLayout(text, 1)
+        self.detail_pill = Pill('未开始')
+        head.addWidget(self.detail_pill, 0, Qt.AlignmentFlag.AlignTop)
+        layout.addLayout(head)
+        layout.addWidget(Divider())
+
+        for kind in daily_state.KINDS:
+            status = chip(STATE_TEXT['idle'], 'idle')
+            row = DetailRow(daily_state.LABELS[kind], STATE_TEXT['idle'], status)
+            self._detail_chips[kind] = status
+            self._detail_rows[kind] = row
+            layout.addWidget(row)
+
+        return card
 
     # ------------------------------------------------------------------ 数据
     def refresh(self):
         rows = daily_state.progress_rows()
         state = daily_state.load_state()
-        current = state.get('current')
-        current_name = daily_state.roster_name(int(current)) if current else '未记录'
+        self._rows = rows
+        self.header.set_meta(_format_date(state.get('date')))
+
         done = sum(row['done'] for row in rows)
         total = sum(row['total'] for row in rows)
-        date = state.get('date') or ''
-        self.summary.setText(
-            f'{date} · 当前角色 {current_name} · 今日完成 {done}/{total} · 名单 {len(rows)} 人'
-        )
-        self.table.setRowCount(len(rows))
-        for row_index, row in enumerate(rows):
-            self._fill_row(row_index, row)
+        left = total - done
+        finished_chars = sum(1 for row in rows if row['done'] == row['total'])
+        failed_chars = sum(1 for row in rows if '✗' in row['marks'])
+        current = state.get('current')
+        current_name = daily_state.roster_name(int(current)) if current is not None else '未记录'
 
-    def _fill_row(self, row_index, row):
-        name_item = QTableWidgetItem(('▶ ' if row['current'] else '') + row['name'])
-        name_item.setToolTip(f"序号 {row['index']:02d}")
-        font = name_item.font()
-        font.setBold(bool(row['current']))
-        name_item.setFont(font)
-        self.table.setItem(row_index, 0, name_item)
+        self.summary_figure.set_value(f'{done}/{total}')
+        self.summary_title.setText('今日日常 · 全部完成' if left == 0 and total else f'今日日常 · 还剩 {left} 项')
+        if rows:
+            self.summary_desc.setText(
+                f'当前角色 {current_name} · 名单 {len(rows)} 人 · 已跑完 {finished_chars} 人'
+                + (f' · 有 {failed_chars} 人有失败' if failed_chars else '')
+            )
+        else:
+            self.summary_desc.setText('还没有角色名单，先运行一次「批量-角色日常」或编辑 configs/characters.json。')
+        self.summary_progress.set_progress(finished_chars, len(rows) or 1, failed_chars)
 
-        for column, mark in enumerate(row['marks'], start=1):
-            item = QTableWidgetItem(mark)
-            item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            if mark == '✓':
-                item.setForeground(QBrush(DONE_COLOR))
-            elif mark == '✗':
-                item.setForeground(QBrush(FAIL_COLOR))
-            else:
-                item.setForeground(QBrush(IDLE_COLOR))
-            reason = row['reasons'][column - 1]
-            item.setToolTip(reason or mark)
-            self.table.setItem(row_index, column, item)
+        self._rebuild_rows(current)
+        self.list_meta.setText(f'共 {len(rows)} 人')
 
-        done_item = QTableWidgetItem(f"{row['done']}/{row['total']}")
-        done_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-        font = done_item.font()
-        font.setBold(row['done'] == row['total'])
-        done_item.setFont(font)
+    def _rebuild_rows(self, current):
+        while self.list_layout.count():
+            item = self.list_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self._rows_by_index.clear()
+
+        for row in self._rows:
+            step = StepRow(badge=f"{row['index']:02d}", title=_plain_name(row['name']),
+                           subtitle=self._row_subtitle(row), clickable=True)
+            step.set_badge(f"{row['index']:02d}",
+                           current=bool(row['current']),
+                           failed='✗' in row['marks'])
+            step.add_trailing(Pill(f"{row['done']}/{row['total']}", self._pill_tone(row)))
+            step.clicked.connect(lambda index=row['index']: self._select(index))
+            self._rows_by_index[row['index']] = step
+            self.list_layout.addWidget(step)
+
+        if not self._rows:
+            self.list_layout.addWidget(Label('暂无角色', 'secondary'))
+
+        target = current if current is not None else (self._rows[0]['index'] if self._rows else None)
+        self._select(target)
+
+    @staticmethod
+    def _row_subtitle(row) -> str:
         if row['done'] == row['total']:
-            done_item.setForeground(QBrush(DONE_COLOR))
-        self.table.setItem(row_index, len(self.COLUMNS) - 1, done_item)
+            return f"今日 {row['done']}/{row['total']} 已全部完成"
+        for position, mark in enumerate(row['marks']):
+            if mark == '✗':
+                reason = row['reasons'][position]
+                return reason or f"{daily_state.LABELS[daily_state.KINDS[position]]}失败"
+        if row['done'] == 0:
+            return '今天还没开始'
+        return f"今日 {row['done']}/{row['total']}"
+
+    @staticmethod
+    def _pill_tone(row) -> str:
+        if row['done'] == row['total']:
+            return 'success'
+        if '✗' in row['marks']:
+            return 'danger'
+        return 'neutral'
+
+    # ------------------------------------------------------------------ 选中
+    def _select(self, index):
+        """高亮一行并把它填进右侧明细。"""
+
+        target = None
+        for row in self._rows:
+            if row['index'] == index:
+                target = row
+                break
+        if target is None and self._rows:
+            target = self._rows[0]
+        self._selected_index = target['index'] if target else None
+        for row_index, step in self._rows_by_index.items():
+            step.set_selected(row_index == self._selected_index)
+        if self._selected_index is not None:
+            # 布局还没算完就滚是滚不动的，等一小会儿再按行位置直接设滚动条。
+            # 这里只记序号：刷新可能重建行，闭包里拿旧控件会撞上已删除的 C++ 对象。
+            QTimer.singleShot(60, lambda: self._reveal_index(self._selected_index))
+
+        if target is None:
+            self.detail_name.setText('—')
+            self.detail_meta.setText('还没有角色')
+            self.detail_pill.setText('未开始')
+            return
+
+        self.detail_name.setText(f"{target['index']:02d}. {_plain_name(target['name'])}")
+        self.detail_meta.setText(f"今日 {target['done']}/{target['total']}")
+        self.detail_pill.setText(f"{target['done']}/{target['total']}")
+        self.detail_pill.set_tone(self._pill_tone(target))
+
+        for position, kind in enumerate(daily_state.KINDS):
+            mark = target['marks'][position]
+            reason = target['reasons'][position]
+            state = _mark_state(mark)
+            status = self._detail_chips[kind]
+            status.setText('已完成' if state == 'done' else '失败' if state == 'fail' else '还没跑')
+            set_style_property(status, 'state', state)
+            row = self._detail_rows.get(kind)
+            if row is not None:
+                row.set_description(_describe(state, reason))
+
+    def _reveal_index(self, index):
+        widget = self._rows_by_index.get(index)
+        if widget is None:
+            return
+        try:
+            self._reveal(widget)
+        except RuntimeError:  # 行已经被重建掉了
+            pass
+
+    def _reveal(self, widget):
+        """把选中的行滚进可视区（布局完成后按行位置直接设滚动条最稳）。"""
+
+        if widget is None or not widget.isVisible():
+            return
+        viewport = self.list_area.viewport()
+        top = widget.mapTo(viewport, QPoint(0, 0)).y()
+        if 0 <= top and top + widget.height() <= viewport.height():
+            return
+        self.list_area.verticalScrollBar().setValue(max(0, widget.y() - 6))
 
     # ------------------------------------------------------------------ 交互
+    def _reset_selected(self):
+        if self._selected_index is None:
+            return
+        name = daily_state.roster_name(int(self._selected_index))
+        if not confirm(self, '重置今日记录', f'把 {name} 的五项日常记录清空？下次运行会重新开始。', ok_text='重置', danger=True):
+            return
+        daily_state.reset_character(int(self._selected_index))
+        self.refresh()
+        show_toast(self, f'已重置 {name} 的今日记录', tone='success')
+
     def open_progress_file(self):
         path = daily_state.write_progress_markdown() or daily_state.progress_file()
         if os.path.isfile(path):

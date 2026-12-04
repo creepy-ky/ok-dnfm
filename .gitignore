@@ -6,7 +6,8 @@ update/
 tesseract
 models
 cache/
-fonts
+# 只忽略运行目录里的字体；assets/fonts 里的 MiSans 要随仓库分发
+/fonts/
 data2
 # Byte-compiled / optimized / DLL files
 .idea/

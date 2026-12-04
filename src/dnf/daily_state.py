@@ -55,6 +55,85 @@ def progress_file():
     return _config_path('char_progress.md')
 
 
+def daily_choices_file():
+    """每个角色「要跑哪些日常」的勾选，按角色昵称保存（名单重排也不会错位）。"""
+    return _config_path('character_daily.json')
+
+
+def _default_labels():
+    return [LABELS[kind] for kind in KINDS]
+
+
+def load_daily_choices():
+    """返回 ``{角色昵称: [勾选名, ...]}``；文件不存在时尝试从旧的批量配置迁移。"""
+    data = _read_json(daily_choices_file(), {})
+    names = data.get('names') if isinstance(data, dict) else None
+    if isinstance(names, dict) and names:
+        return {str(name): [str(label) for label in labels if isinstance(labels, list)]
+                for name, labels in names.items()}
+    migrated = _migrate_daily_choices()
+    if migrated:
+        return migrated
+    return {}
+
+
+def save_daily_choices(choices):
+    payload = {'names': {str(name): list(labels) for name, labels in choices.items()},
+               'updated': _today()}
+    _write_json(daily_choices_file(), payload)
+    return payload
+
+
+def _migrate_daily_choices():
+    """把旧版「批量-角色日常」里的 ``NN.角色名: [勾选名]`` 迁到新文件（只迁移一次）。"""
+    legacy = _read_json(_config_path('DnfBatchDailyTask.json'), {})
+    if not isinstance(legacy, dict):
+        return {}
+    choices = {}
+    for key, value in legacy.items():
+        if not isinstance(key, str) or '.' not in key:
+            continue
+        index_text, _, name = key.partition('.')
+        if not index_text.strip().isdigit() or not name:
+            continue
+        if isinstance(value, list):
+            choices[name] = [str(label) for label in value]
+    if choices:
+        save_daily_choices(choices)
+    return choices
+
+
+def daily_labels_for(index, choices=None):
+    """该角色要跑的日常（勾选名列表）；没配置过按五项全开。"""
+    if choices is None:
+        choices = load_daily_choices()
+    name = roster_name(index)
+    if name is None:
+        return _default_labels()
+    labels = choices.get(name)
+    if labels is None:
+        return _default_labels()
+    return [label for label in labels if label in LABELS.values()]
+
+
+def set_daily_labels(index, labels):
+    """给一个角色写勾选结果（``labels`` 是中文勾选名列表）。"""
+    name = roster_name(index)
+    if name is None:
+        return False
+    choices = load_daily_choices()
+    choices[name] = [str(label) for label in labels]
+    save_daily_choices(choices)
+    return True
+
+
+def reset_daily_choices():
+    """所有角色恢复五项全开。"""
+    choices = {name: _default_labels() for name in roster_names()}
+    save_daily_choices(choices)
+    return choices
+
+
 def _read_json(path, default):
     try:
         with open(path, 'r', encoding='utf-8') as file:

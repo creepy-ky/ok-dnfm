@@ -4,7 +4,7 @@
 「怎么判定成功/失败」以及「失败后进度表记什么」。写代码或排查问题前先看这里，
 改流程时请同步更新本文（README 的「实现要点」只放结论，细节以本文为准）。
 
-对应代码版本：v1.2 系列（2026-12）。代码位置一律用「文件:行号」标注，行号会随改动漂移，
+对应代码版本：v1.3 系列（2026-12）。代码位置一律用「文件:行号」标注，行号会随改动漂移，
 以函数名为准。
 
 ---
@@ -85,7 +85,23 @@ ensure_game_ready()          # 等模拟器/游戏就绪，唤醒屏幕，确保
 - 丢掉框架噪音（FeatureSet / MainWindow geometry / adb_connect already connected / TaskExecutor:start execute 等）；
 - OCR 初始化只保留首尾两行；
 - 单行超过 320 字符截断；
-- `DNFM_VERBOSE_LOGS=1` 可关掉过滤，看框架完整日志。
+- `DNFM_VERBOSE_LOGS=1` 可关掉过滤，看框架完整日志。注意过滤器一旦按 VERBOSE 方式装上，
+  后续 `apply()` 也不会再把它补回 handler（`log_noise._active`），否则任务初始化时会「偷偷」恢复过滤。
+
+### 1.9 显示设置：游戏窗口尺寸（`src/dnf/game_window.py`）
+
+Androws 的虚拟屏分辨率存在它自己的加密配置里，adb 的 `wm size` 改不动；但「地下城与勇士：起源」
+是普通 Windows 窗口，界面「游戏 → 显示设置」通过 `SetWindowPos` 直接调窗口客户区：
+
+- 窗口客户区 = 游戏画面 + Androws 顶部工具栏 `GAME_TOOLBAR_HEIGHT = 40` 像素，
+  `client_target_size()` / `game_view_size()` 负责加减这 40px，否则画面会被裁掉一条；
+- 下拉档位来自 `androws.GAME_SIZES`，再用 `effective_limit()` 取「渲染分辨率」与
+  「实测能铺满的最大画面（`configs/game_window.json`）」中较小的那个过滤，避免选了更大的档位只得留白；
+- 「贴合画面」= `fit_window_to_content()`：PrintWindow 抓客户区（纯色时退回屏幕拷贝），
+  用每行/每列灰度标准差切掉留白（`content_bbox()`），再把窗口缩到内容大小；
+- Androws.exe 是管理员进程，本程序也必须以管理员身份运行，否则 `SetWindowPos` 报错误 5；
+  界面提示并提供「以管理员身份重启」（`ShellExecuteW("runas")`，UAC 取消算失败）；
+- 只改窗口大小，**不改游戏内渲染分辨率**；顶部设备栏显示的分辨率要等 ok-script 刷新设备后才更新。
 
 ---
 
@@ -107,7 +123,19 @@ ensure_game_ready()          # 等模拟器/游戏就绪，唤醒屏幕，确保
 
 - `KINDS = ('shop', 'shout', 'mail', 'mystic', 'dismantle')` 就是五项日常的顺序；
 - `current` 是「当前角色」的名单序号，批量切换前写入；
-- 跨天自动清空 `chars`（`load_state()` 发现 `date` 不是今天就重建）。
+- 跨天自动清空 `chars`（`load_state()` 发现 `date` 不是今天就重建）；
+- 界面「角色进度」页的「重置今日记录」只清某个角色的这五项（`clear_character()`），不影响别人。
+
+`configs/character_daily.json`（同模块）存「每个角色要跑哪几项」：
+
+```json
+{ "names": { "清浅酒洗涟漪": ["商城", "喊话", "邮件", "神秘", "分解"] }, "updated": "2026-12-04" }
+```
+
+- **按角色昵称**保存，不是按名单序号，所以名单重排/插号不会让勾选错位；
+- 一项都不勾 = 跳过这个角色；没出现过的角色按五项全开；
+- 首次启动会尝试从旧的「批量-角色日常」配置 `configs/DnfBatchDailyTask.json`
+  里的 `NN.角色名: [...]` 迁移一次（`_migrate_daily_choices()`）。
 
 ### 2.2 三种结果
 
@@ -122,8 +150,9 @@ GUI「游戏 → 角色进度」页读的就是同一份数据。
 
 ### 2.3 完成即完成，不在同一轮里重试
 
-`mark_done` 后同一角色当天不会再跑这一项（批量任务按「可刷新」挑角色，不看完成标记；
-是否跳过由「神秘商店列是否可刷新」和角色勾选决定）。
+`mark_done` 后同一角色当天不会再跑这一项：批量任务先算 `pending_choices_for(index)`，
+把进度表里已经是 ✓ 的项过滤掉，只补剩下的；五项都 ✓ 的角色整个跳过。所以中途停掉再跑，
+会接着上次的进度往下走，不会从头重跑（单任务仍然可以直接跑，不看进度）。
 
 ---
 
@@ -163,53 +192,62 @@ GUI「游戏 → 角色进度」页读的就是同一份数据。
 
 这是唯一会「跑很久」的任务，也是唯一会改其他任务进度的任务。
 
-### 4.1 启动时同步配置（`sync_character_configs()`）
+### 4.1 勾选从哪来（「游戏 → 角色设置」页）
 
-按角色名单重新生成「批量-角色日常」配置页的每角色勾选组：
+每个角色要跑哪几项不再放在任务配置页，而是独立页面「角色设置」，点复选框即写
+`configs/character_daily.json`（按昵称保存，见 2.1）。批量任务只读这份数据：
 
-- 新增角色 → 默认五项全开，key 形如 `03.迹逝迁遥迎返`，描述「全不勾 = 跳过该角色」；
-- 名单里已经不存在的旧 key → 删除；
-- 每次启动都同步，所以改名单后重启即可。
+- `daily_choices_for(index)` → `daily_state.daily_labels_for(index)`：没配置过 = 五项全开；
+- 复选框全不勾 = 该角色跳过（`pending_choices_for()` 返回空）；
+- 「全部勾选 / 全部取消 / 刷新」三个按钮批量写同一份文件；名单变了只影响显示，不影响已存勾选。
 
 ### 4.2 主循环
 
 ```
 ensure_game_ready()
-guard = 0; excluded = {}
-while guard < len(roster)*4 + 8:
+targets = pending_targets()        # 按名单顺序：还有未完成项的角色（含要补的 choices）
+if not targets: 直接返回成功（"今天的日常都已经完成"）
+for target in targets:
     check_stop()
-    guard += 1
-    确保挑战进度面板打开（不在就点「选角」；打不开就结束）
-    row = find_next_refreshable(exclude=excluded)   # 逐屏扫描「可刷新」角色
-    if row is None: 结束（"没有更多「神秘商店可刷新」的角色"）
-    序号 = row.index，认不出就用名字反查；不在名单里则按五项全开
-    choices = daily_choices_for(序号)               # 配置页勾选；无配置项 = 五项全开
-    if not choices: 全部 mark_skipped('该角色未勾选任何日常')；排除该角色；continue
-    if dry_run 且 DNFM_DRY_SWITCH != '1': 只记录要跑哪几项；排除；continue
+    if dry_run 且 DNFM_DRY_SWITCH != '1': 只记录要跑哪几项，不切换
+    switch_to_character(target)    # 见 4.4
+    if 切不到: skipped.append(角色)；continue（下次再跑会接着补）
     set_current_index(序号)
-    click_row(row) → tap_start_game() → wait_town()
-    if 切换失败: 排除该角色；continue
     processed += 1
-    run_daily_for_character(choices)   # 依次跑 商城→喊话→邮件→神秘→分解
-    排除该角色（避免它仍显示「可刷新」导致原地打转）
-info_set('结果', '批量日常结束（处理了 N 个角色）')
+    run_daily_for_character(target['choices'])   # 只跑未完成的项
+info_set('结果', '批量日常结束（跑了 N 个角色，切不到的 M 个：…）')
 finally: write_progress_markdown() + finish()
 ```
 
+不再有 `guard` 保险丝和 `excluded` 集合：`targets` 是启动时按进度表算好的有限列表，
+每个角色最多跑一次，跑完就结束；「可刷新」只用于「切换-下个角色」，与批量无关。
+
 ### 4.3 单个角色的日常（`run_daily_for_character()`）
 
-- 顺序固定 `DAILY_CHOICES`：商城 → 喊话 → 邮件 → 神秘 → 分解。
+- 只跑 `target['choices']`（进度表里还没 ✓ 的项），顺序仍固定 `DAILY_CHOICES`：商城 → 喊话 → 邮件 → 神秘 → 分解。
 - 每个子任务用 `run_child_task()` 跑（临时替换 `info`，避免不同任务共用状态）；
   演练模式下临时设 `DNFM_DRY_RUN=1`，跑完还原。
 - 子任务返回 False → `mark_skipped(该 kind, '任务未成功完成')`，继续下一项；
 - 抛 `TaskDisabledException` → 原样抛出（用户在停止，整个批量一起停）；
 - 其他异常 → `mark_skipped(该 kind, f'失败：{错误}')`，继续下一项。
 
-### 4.4 停止与兜底
+### 4.4 切到某个角色（`switch_to_character()`）
 
-- `guard` 上限 = 名单人数 × 4 + 8：防止「跳过但仍显示可刷新」造成死循环；
-- 用户停止 → 记录「已停止（已处理 N 个角色）」后抛给框架，finally 里写进度表；
-- 最后 `info_set('结果', ...)` 写入本次处理了几个角色。
+```
+open_char_panel() → scan_for_character(index, name)   # 逐屏往下滑找名单里的这一行
+  找不到 → close_char_panel() 重开面板再找一遍（面板可能停在上次滑到的位置）
+  → click_row(0.30, y) → tap_start_game() → wait_town()
+```
+
+`scan_for_character()` 最多滑 `min(16, max(3, 名单人数 // 3 + 2))` 屏（人数多时多滑几屏，
+但不超过 16）；行的序号用 OCR 昵称模糊匹配（`match_roster_index`，相似度 ≥ 0.6），
+匹配不上再按昵称原文兜底；某一屏和上一屏名字完全一样就认为到底了。
+
+### 4.5 停止与兜底
+
+- 用户停止 → 记录「已停止（已跑 N 个角色）」后抛给框架，finally 里写进度表；
+- 切不到的角色不会让整批失败：记进 `skipped` 继续下一个，最后在「结果」里列出；
+- 进度表是唯一真相：这次没跑完的项仍是 —/✗，下次运行会自动补。
 
 ---
 
@@ -386,8 +424,10 @@ $py = ".\.venv\Scripts\python.exe"
 | 抓到的帧全黑 | 省电模式/锁屏，`ensure_awake()` 是否命中；display id 是否探测错 |
 | 点歪 / 找不到按钮 | 分辨率比例是否 16:9；`box_rel` 的 ROI 是相对当前帧的 |
 | 日志被框架噪音淹没 | `DNFM_VERBOSE_LOGS=1` 可看全量；否则任务日志里应有 `left_click 标签` |
-| 批量原地打转 | guard 兜底是否生效；`find_next_refreshable(exclude=...)` 是否漏传 |
+| 批量「没跑完」 | 进度表里 —/✗ 的项才是下次要补的；`pending_targets()` 是否按名单顺序全部列出 |
+| 批量切不到某个角色 | 选角面板里那一屏是否滑到；`scan_for_character()` 的名字模糊匹配是否 ≥ 0.6 |
 | 停不下来 | 是否在某处裸 `sleep()` 而没有 `check_stop()` |
+| 显示设置报「需要管理员」 | Androws 是管理员进程，本程序也要用「以管理员身份重启」 |
 
 ---
 

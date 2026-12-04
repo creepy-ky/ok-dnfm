@@ -10,8 +10,13 @@
 * 神秘商店：显示倒计时 ``09:03:53`` = 还没到刷新时间；显示「可刷新」= 今天还能刷新
 * 底部有「玩法设置」「选择角色」「开始游戏」
 
-批量日常的逻辑（和 MAA 版一致）：只在**神秘商店可刷新**的角色上跑日常——因为「可刷新」
-意味着这个角色今天还没被处理过。选中某行后底部「开始游戏」会变成橙色可点，点它切换角色。
+「切换-下个角色」仍然按**神秘商店可刷新**挑人：「可刷新」说明这个角色今天还没被处理过。
+「批量-角色日常」不看这个倒计时了——它只说明商店能不能刷，跟今天还有哪些角色没跑日常
+没有必然关系。批量改成以进度表（``configs/char_progress.md``，由
+:mod:`src.dnf.daily_state` 维护）为准：名单从上往下一个角色一个角色地补，进度表里已经是
+✓ 的项直接跳过，五项都 ✓ 的角色整段跳过，所以中途停掉再跑会接着上次的进度往下走。
+
+选中某行后底部「开始游戏」会变成橙色可点，点它切换角色。
 """
 
 import difflib
@@ -61,10 +66,8 @@ DAILY_CHOICES = (
     ('神秘', 'Mystic Shop', 'src.tasks.dnf_mystic', 'DnfMysticShopTask', 'mystic'),
     ('分解', 'Dismantle Gear', 'src.tasks.dnf_dismantle', 'DnfDismantleTask', 'dismantle'),
 )
-#: 每个角色都能勾选的全部日常（GUI 里的复选框文字）
+#: 每个角色都能勾选的全部日常（GUI 里的复选框文字，勾选结果存在「角色设置」页面）
 DAILY_LABELS = tuple(label for label, _option, _module, _class, _kind in DAILY_CHOICES)
-#: 角色勾选配置项的键前缀，形如 ``01.清浅酒洗涟漪``
-PER_CHARACTER_KEY_RE = re.compile(r'^\d{2}\.')
 
 
 class DnfSwitchCharacterTask(DnfBaseTask):
@@ -332,35 +335,17 @@ class DnfSwitchCharacterTask(DnfBaseTask):
 
 
 class DnfBatchDailyTask(DnfSwitchCharacterTask):
-    """批量-角色日常：对所有「神秘商店可刷新」的角色依次跑各自勾选的日常。"""
+    """批量-角色日常：按进度表从上往下，把每个角色今天还没完成的日常补齐。"""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = '批量-角色日常'
-        self.description = '遍历所有神秘商店可刷新的角色，按每个角色自己的勾选依次完成日常任务'
+        self.description = '按「角色进度」表的顺序逐个角色补齐今天还没完成的日常，已完成的直接跳过'
         self.icon = Icon.APPLICATION
-        self.sync_character_configs()
 
-    # ------------------------------------------------------------------ 每个角色的勾选
     def sync_character_configs(self):
-        """按当前角色名单补齐（并清理）每个角色一组的日常勾选项。
-
-        名单变了（加号、改名、删号）只要重启程序就会重新对齐；
-        没在名单里出现的旧编号会被删掉，避免 GUI 里留一堆无效条目。
-        """
-        roster = daily_state.load_roster()
-        wanted = {daily_state.format_character(entry['index']): entry for entry in roster}
-        for key in list(self.default_config.keys()):
-            if PER_CHARACTER_KEY_RE.match(str(key)) and key not in wanted:
-                self.default_config.pop(key, None)
-                self.config_type.pop(key, None)
-                self.config_description.pop(key, None)
-        for key in wanted:
-            if key not in self.default_config:
-                # 新角色默认五项全开；勾选完全由每个角色自己那一行决定
-                self.default_config[key] = list(DAILY_LABELS)
-                self.config_type[key] = {'type': 'multi_selection', 'options': list(DAILY_LABELS)}
-                self.config_description[key] = '全不勾=跳过该角色'
+        """兼容旧调用：每个角色要跑哪些日常已经搬到「游戏 → 角色设置」页面。"""
+        return None
 
     def all_daily_choices(self):
         """五项全开，用于角色没有单独勾选行时的兜底。"""
@@ -370,16 +355,34 @@ class DnfBatchDailyTask(DnfSwitchCharacterTask):
     def daily_choices_for(self, index):
         """返回该角色勾选中的 ``(勾选名, 选项名, 任务类, 进度表类型)`` 列表。
 
-        名单里没有这个角色、或它没有单独的勾选项时，按「五项全开」处理。
+        勾选结果由「游戏 → 角色设置」页面写入 ``configs/character_daily.json``；
+        名单里没有这个角色、或没配置过时按「五项全开」处理。
         """
-        key = daily_state.format_character(index) if index is not None else None
-        selected = self.config_value(key, None) if key else None
-        if not isinstance(selected, list) and key:
-            selected = self.default_config.get(key)
-        if not isinstance(selected, list):
-            return self.all_daily_choices()
+        selected = daily_state.daily_labels_for(index)
         return [(label, option, task_class, kind) for label, option, module, class_name, kind in DAILY_CHOICES
                 if label in selected and (task_class := self._task_class(module, class_name))]
+
+    def pending_choices_for(self, index, done=None):
+        """该角色今天还没在进度表里打勾的日常（只算它在「角色设置」里勾选的项）。"""
+        if done is None:
+            done = daily_state.done_of(index)
+        finished = {kind for kind, flag in zip(daily_state.KINDS, done) if flag}
+        return [choice for choice in self.daily_choices_for(index) if choice[3] not in finished]
+
+    def pending_targets(self):
+        """按名单顺序列出还要跑的角色：``[{'index', 'name', 'choices'}]``。
+
+        名单顺序就是进度表的行序；今天五项都已完成、或没勾选任何日常的角色不会出现在这里。
+        """
+        targets = []
+        for character in daily_state.load_roster():
+            index = int(character.get('index') or 0)
+            choices = self.pending_choices_for(index)
+            if choices:
+                targets.append({'index': index,
+                                'name': character.get('name') or '',
+                                'choices': choices})
+        return targets
 
     @staticmethod
     def _task_class(module_name, class_name):
@@ -423,64 +426,106 @@ class DnfBatchDailyTask(DnfSwitchCharacterTask):
                     os.environ['DNFM_DRY_RUN'] = previous
         return done
 
+    # ------------------------------------------------------------------ 切换角色
+    def scan_for_character(self, index, name, max_scrolls=None):
+        """在选角面板里往下找名单序号 ``index`` 的那一行，找不到返回 ``None``。
+
+        面板一屏放不下所有角色，所以要一屏一屏往下滑；滑到「这一屏和上一屏一模一样」
+        就说明到底了。行的序号是 OCR 昵称模糊匹配出来的，没匹配上时再按昵称原文兜底。
+        """
+        if max_scrolls is None:
+            roster_size = max(len(daily_state.load_roster() or []), 1)
+            max_scrolls = min(16, max(3, roster_size // 3 + 2))
+        key = self.name_key(name)
+        previous = None
+        for step in range(max_scrolls + 1):
+            self.check_stop()
+            self.refresh_frame()
+            rows = self.scan_rows()
+            for row in rows:
+                if row.get('index') == index:
+                    return row
+            if key:
+                for row in rows:
+                    if self.name_key(row.get('name')) == key:
+                        return row
+            names = tuple(row.get('name') or '' for row in rows)
+            if not rows or names == previous:
+                break
+            previous = names
+            self.log_info(f'第 {step + 1} 屏没有 {daily_state.format_character(index, name)}，往下滑')
+            self.scroll_rows()
+        return None
+
+    def switch_to_character(self, target):
+        """切到进度表上的这个角色：开面板 → 找到它那一行 → 开始游戏 → 等进城镇。"""
+        index, name = target['index'], target['name']
+        label = daily_state.format_character(index, name)
+        if not self.open_char_panel():
+            return False
+        row = self.scan_for_character(index, name)
+        if row is None:
+            # 面板可能还停在上次滑到的位置，关掉重开再从头找一遍
+            self.close_char_panel()
+            if not self.open_char_panel():
+                return False
+            row = self.scan_for_character(index, name)
+        if row is None:
+            self.log_warning(f'选角面板里没找到 {label}，跳过这个角色')
+            return False
+        self.log_info(f'切换到 {label}（面板 {row.get("name") or "?"}={row.get("state") or "?"}）')
+        self.click_row(row)
+        if not self.tap_start_game():
+            return False
+        return self.wait_town()
+
+    # ------------------------------------------------------------------ 主流程
     def run(self):
         self.ensure_game_ready()
         processed = 0
-        excluded = set()
-        # 跳过（没勾选/切换失败）的角色仍然显示「可刷新」，不排除就会原地打转；
-        # 这里按名单规模留一个宽松的保险丝，防止意料之外的死循环。
-        roster_size = max(len(daily_state.load_roster() or []), 1)
-        guard = 0
-        max_guard = roster_size * 4 + 8
+        skipped = []
         try:
-            while guard < max_guard:
+            targets = self.pending_targets()
+            if not targets:
+                reason = '进度表里今天的日常都已经完成，不用再跑'
+                self.log_info(reason)
+                self.info_set('结果', reason)
+                return True
+            self.log_info(f'按进度表顺序，还有 {len(targets)} 个角色要补：'
+                          + '、'.join(daily_state.format_character(item['index'], item['name'])
+                                     for item in targets))
+            for target in targets:
                 self.check_stop()
-                guard += 1
-                if not self.is_char_panel() and not self.open_char_panel():
-                    break
-                row = self.find_next_refreshable(exclude=excluded)
-                if row is None:
-                    self.log_info('没有更多「神秘商店可刷新」的角色，批量日常结束')
-                    break
-                name = row['name'] or '?'
-                index = row.get('index')
-                if index is None:
-                    index = self.find_roster_index(row['name'])
-                choices = self.daily_choices_for(index)
-                labels = [label for label, _option, _class, _kind in choices]
-                if index is None:
-                    self.log_warning(f'{name} 不在角色名单里，按五项全开处理：{labels}')
-                if not choices:
-                    self.log_info(f'{name} 没有勾选任何日常，跳过这个角色')
-                    excluded.add(self.row_key(row))
-                    for _label, _option, _class, kind in DAILY_CHOICES:
-                        daily_state.mark_skipped(kind, '该角色未勾选任何日常', index=index)
-                    continue
+                index, name = target['index'], target['name']
+                label = daily_state.format_character(index, name)
+                labels = [choice[0] for choice in target['choices']]
+                chosen = len(self.daily_choices_for(index))
+                if len(target['choices']) < chosen:
+                    self.log_info(f'{label} 已完成 {chosen - len(target["choices"])} 项，这次只补 {labels}')
                 if self.dry_run and os.environ.get('DNFM_DRY_SWITCH') != '1':
-                    self.log_info(f'演练模式：{name} 要跑 {labels}，跳过切换与日常'
+                    self.log_info(f'演练模式：{label} 要跑 {labels}，跳过切换与日常'
                                   '（设 DNFM_DRY_SWITCH=1 可连切换一起演练）')
-                    excluded.add(self.row_key(row))
-                    processed += 1
                     continue
-                if index is not None:
-                    daily_state.set_current_index(index)
-                self.click_row(row)
-                if not (self.tap_start_game() and self.wait_town()):
-                    self.log_warning(f'切换到 {name} 失败，跳过')
-                    excluded.add(self.row_key(row))
+                if not self.switch_to_character(target):
+                    self.log_warning(f'切不到 {label}，先跳过（下次再跑会接着补）')
+                    skipped.append(label)
                     continue
+                daily_state.set_current_index(index)
                 processed += 1
-                self.log_info(f'===== [{processed}] {name} 开始跑日常：{labels} =====')
-                count = self.run_daily_for_character(choices, index=index)
-                self.log_info(f'===== [{processed}] {name} 完成 {count}/{len(choices)} 项 =====')
-                # 演练模式下神秘商店不会被真正刷新，行仍然是「可刷新」，不排除就会原地重来
-                excluded.add(self.row_key(row))
-            reason = f'批量日常结束（处理了 {processed} 个角色）'
+                self.log_info(f'===== [{processed}] {label} 开始跑日常：{labels} =====')
+                count = self.run_daily_for_character(target['choices'], index=index)
+                self.log_info(f'===== [{processed}] {label} 完成 {count}/{len(target["choices"])} 项 =====')
+            reason = f'批量日常结束（跑了 {processed} 个角色'
+            if skipped:
+                reason += f'，切不到的 {len(skipped)} 个：{"、".join(skipped)}'
+            reason += '）'
+            if self.dry_run and os.environ.get('DNFM_DRY_SWITCH') != '1':
+                reason = f'演练模式：按进度表还要跑 {len(targets)} 个角色，没有真的切换和执行'
             self.info_set('结果', reason)
             self.log_info(reason)
             return True
         except TaskDisabledException:
-            reason = f'已停止（已处理 {processed} 个角色）'
+            reason = f'已停止（已跑 {processed} 个角色）'
             self.info_set('结果', reason)
             self.log_info(reason)
             raise

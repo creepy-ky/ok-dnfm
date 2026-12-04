@@ -2,6 +2,7 @@ import os
 
 from src.dnf.androws import install as install_androws
 from src.dnf.log_noise import install as install_log_noise
+from src.ui.style.install import install as install_ui_style
 
 
 def _disable_pyappify_update_check():
@@ -30,8 +31,10 @@ install_androws()
 _disable_pyappify_update_check()
 # 必须在 ok-script 建日志 handler 之前挂上过滤器，启动阶段（配置 dump、OCR 初始化）的噪音也能滤掉
 install_log_noise()
+# 换一套界面风格（配色/MiSans 字体/字号阶梯），在 QApplication 建好之后才生效
+install_ui_style()
 
-version = "1.2.1"
+version = "1.3.0"
 # 上传时由 scripts/bump_version.py 与 pyproject.toml 同步，打包时 PyAppify 也可能覆盖
 
 gui_config = {
@@ -53,7 +56,9 @@ config = {
     'config_folder': 'configs',
     'global_configs': [],
     # 左侧栏「游戏」分组下的自定义页面：角色进度
-    'custom_tabs': [['src.ui.CharProgressTab', 'CharProgressTab']],
+    'custom_tabs': [['src.ui.CharProgressTab', 'CharProgressTab'],
+                    ['src.ui.CharacterSettingsTab', 'CharacterSettingsTab'],
+                    ['src.ui.GameSizeTab', 'GameSizeTab']],
     'gui_icon': 'icons/icon.png',
     'wait_until_before_delay': 0,
     'wait_until_check_delay': 0,

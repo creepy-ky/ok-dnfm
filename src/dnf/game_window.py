@@ -1,0 +1,371 @@
+"""调整 Androws 游戏窗口（「地下城与勇士：起源」）的大小。
+
+Androws 的虚拟屏分辨率存在它自己的加密配置里，adb 的 ``wm size`` 改不动；
+但游戏窗口本身是普通的 Windows 窗口，可以把客户区调成想要的尺寸。
+注意：Androws.exe 是管理员进程，本程序也必须以管理员身份运行，否则
+``SetWindowPos`` 会被系统拒绝（错误 5）。本模块都不抛异常，统一返回
+``(ok, message)``，消息里会说明原因与下一步该怎么做。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+
+
+def _log(message):
+    """写进 ok-script 日志（日志文件 + GUI 日志页），失败也不影响功能。"""
+    try:
+        import logging
+
+        logging.getLogger('ok').info(f'window: {message}')
+    except Exception:  # noqa: BLE001 - 日志失败无所谓
+        pass
+
+GAME_WINDOW_CLASSES = ('Qt5152QWindowIcon',)
+GAME_WINDOW_TITLES = ('地下城与勇士', 'Androws')
+MIN_WINDOW_WIDTH = 480
+ELEVATION_HINT = '需要以管理员身份运行本程序才能调整 Androws 窗口（Androws 是管理员进程）'
+
+#: Androws 窗口客户区顶部有一条自己的工具栏（MAA 版记作 40px、游戏区 728/768）。
+#: 客户区高度 = 游戏画面高度 + 这条工具栏，否则画面会被裁掉一截。
+GAME_TOOLBAR_HEIGHT = 40
+
+try:  # 只有在 Windows 上才可用
+    import win32con
+    import win32gui
+    import pywintypes
+except ImportError:  # pragma: no cover - 非 Windows 环境
+    win32con = win32gui = pywintypes = None
+
+
+def _windows():
+    if win32gui is None:
+        raise RuntimeError('调整游戏窗口大小只支持 Windows')
+
+
+def find_game_window():
+    """找到 Androws 游戏主窗口，返回 ``(hwnd, title)``；找不到返回 ``None``。"""
+    _windows()
+    found = []
+
+    def _enum(hwnd, _):
+        if not win32gui.IsWindowVisible(hwnd):
+            return
+        if win32gui.GetClassName(hwnd) not in GAME_WINDOW_CLASSES:
+            return
+        title = win32gui.GetWindowText(hwnd)
+        if not any(key in title for key in GAME_WINDOW_TITLES):
+            return
+        left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+        if right - left < MIN_WINDOW_WIDTH:
+            return
+        found.append((hwnd, title))
+
+    win32gui.EnumWindows(_enum, None)
+    return found[0] if found else None
+
+
+def client_size(hwnd):
+    """客户区尺寸（不含标题栏和边框）。"""
+    _windows()
+    left, top, right, bottom = win32gui.GetClientRect(hwnd)
+    return right - left, bottom - top
+
+
+def frame_delta(hwnd):
+    """窗口尺寸与客户区尺寸的差（标题栏 + 边框）。"""
+    _windows()
+    left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+    width, height = client_size(hwnd)
+    return (right - left) - width, (bottom - top) - height
+
+
+def target_window_size(border_width, border_height, width, height):
+    """换算成 SetWindowPos 需要的整窗尺寸（``height`` 是客户区高度）。"""
+    return int(width) + int(border_width), int(height) + int(border_height)
+
+
+def client_target_size(width, height):
+    """游戏画面尺寸 → 需要的客户区尺寸（补上 Androws 顶部工具栏）。"""
+    return int(width), int(height) + GAME_TOOLBAR_HEIGHT
+
+
+def game_view_size(client_width, client_height):
+    """客户区尺寸 → 实际游戏画面尺寸（扣掉 Androws 顶部工具栏）。"""
+    return int(client_width), max(int(client_height) - GAME_TOOLBAR_HEIGHT, 0)
+
+
+def _grab_screen_region(hwnd):
+    """从屏幕 DC 直接拷贝窗口客户区（PrintWindow 抓不到时的兜底，要求窗口可见）。"""
+    _windows()
+    try:
+        import numpy as np
+        import win32ui
+    except ImportError:  # pragma: no cover
+        return None
+    client_left, client_top, client_right, client_bottom = win32gui.GetClientRect(hwnd)
+    width = client_right - client_left
+    height = client_bottom - client_top
+    if width <= 0 or height <= 0:
+        return None
+    origin_x, origin_y = win32gui.ClientToScreen(hwnd, (0, 0))
+    screen_dc = win32gui.GetDC(0)
+    try:
+        source_dc = win32ui.CreateDCFromHandle(screen_dc)
+        memory_dc = source_dc.CreateCompatibleDC()
+        bitmap = win32ui.CreateBitmap()
+        bitmap.CreateCompatibleBitmap(source_dc, width, height)
+        memory_dc.SelectObject(bitmap)
+        memory_dc.BitBlt((0, 0), (width, height), source_dc, (origin_x, origin_y),
+                         win32con.SRCCOPY | win32con.CAPTUREBLT)
+        info = bitmap.GetInfo()
+        bits = bitmap.GetBitmapBits(True)
+        array = np.frombuffer(bits, dtype=np.uint8).reshape(info['bmHeight'], info['bmWidth'], 4)
+        return array[:, :, :3].copy()
+    except Exception as error:  # noqa: BLE001 - 兜底路径失败就当没抓到
+        _log(f'拷贝屏幕失败：{error}')
+        return None
+    finally:
+        win32gui.ReleaseDC(0, screen_dc)
+
+
+def capture_client(hwnd=None):
+    """用 PrintWindow 抓窗口客户区，返回 BGR 的 numpy 数组；失败返回 ``None``。"""
+    _windows()
+    window = find_game_window() if hwnd is None else (hwnd, '')
+    if window is None:
+        return None
+    hwnd = window[0]
+    try:
+        import numpy as np
+        import win32ui
+        width, height = client_size(hwnd)
+        if width <= 0 or height <= 0:
+            return None
+        hwnd_dc = win32gui.GetDC(hwnd)
+        mfc_dc = win32ui.CreateDCFromHandle(hwnd_dc)
+        save_dc = mfc_dc.CreateCompatibleDC()
+        bitmap = win32ui.CreateBitmap()
+        bitmap.CreateCompatibleBitmap(mfc_dc, width, height)
+        save_dc.SelectObject(bitmap)
+        win32gui.PrintWindow(hwnd, save_dc.GetSafeHdc(), 1)  # PW_CLIENTONLY
+        bits = bitmap.GetBitmapBits(True)
+        image = np.frombuffer(bits, dtype=np.uint8).reshape(height, width, 4)[:, :, :3].copy()
+        win32gui.DeleteObject(bitmap.GetHandle())
+        save_dc.DeleteDC()
+        mfc_dc.DeleteDC()
+        win32gui.ReleaseDC(hwnd, hwnd_dc)
+        if image.std() < 3.0:
+            # PrintWindow 对某些硬件加速窗口只会回一张纯色，退回屏幕拷贝
+            fallback = _grab_screen_region(hwnd)
+            if fallback is not None:
+                return fallback
+        return image
+    except Exception as error:  # noqa: BLE001 - 抓图失败不影响主流程
+        _log(f'抓游戏窗口失败：{error}')
+        return _grab_screen_region(hwnd)
+
+
+def content_bbox(image, min_contrast=6.0):
+    """找出画面里「有内容」的区域，返回 ``(x, y, w, h)``；全空白返回 ``None``。
+
+    Androws 放大窗口后不一定跟着重绘游戏画布，剩下的地方是纯色留白；
+    这里用每行/每列的灰度标准差把留白切掉，用来判断画面有没有铺满。
+    """
+    if image is None:
+        return None
+    try:
+        import numpy as np
+    except ImportError:  # pragma: no cover
+        return None
+    array = np.asarray(image)
+    if array.ndim == 3:
+        gray = array[:, :, :3].astype(np.float32).mean(axis=2)
+    else:
+        gray = array.astype(np.float32)
+    if gray.size == 0:
+        return None
+    columns = np.where(gray.std(axis=0) > min_contrast)[0]
+    rows = np.where(gray.std(axis=1) > min_contrast)[0]
+    if columns.size == 0 or rows.size == 0:
+        return None
+    left, right = int(columns[0]), int(columns[-1])
+    top, bottom = int(rows[0]), int(rows[-1])
+    return left, top, right - left + 1, bottom - top + 1
+
+
+def _repo_root():
+    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def _limit_path():
+    return os.path.join(_repo_root(), 'configs', 'game_window.json')
+
+
+def saved_max_canvas():
+    """读「Androws 实际能画出来的最大画面」记录，返回 ``(w, h)`` 或 ``None``。"""
+    try:
+        with open(_limit_path(), encoding='utf-8') as handle:
+            data = json.load(handle)
+        size = data.get('max_canvas')
+        if isinstance(size, list) and len(size) == 2:
+            return int(size[0]), int(size[1])
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def remember_canvas(size):
+    """记下实测到能铺满的最大画面（只往大了记，避免一次误测把上限压低）。"""
+    if not size:
+        return
+    width, height = int(size[0]), int(size[1])
+    if width < MIN_WINDOW_WIDTH:
+        return
+    current = saved_max_canvas()
+    if current is not None and current[0] >= width:
+        return
+    try:
+        os.makedirs(os.path.dirname(_limit_path()), exist_ok=True)
+        with open(_limit_path(), 'w', encoding='utf-8') as handle:
+            json.dump({'max_canvas': [width, height],
+                       'updated': time.strftime('%Y-%m-%d %H:%M:%S')},
+                      handle, ensure_ascii=False, indent=2)
+        _log(f'记录最大画面 {width}*{height}')
+    except OSError as error:
+        _log(f'记录最大画面失败：{error}')
+
+
+def effective_limit(render=None):
+    """下拉可选的上限：渲染分辨率和「实测最大画面」取更小的那个。"""
+    saved = saved_max_canvas()
+    if not render:
+        return saved
+    if not saved:
+        return tuple(render)
+    return (min(int(render[0]), saved[0]), min(int(render[1]), saved[1]))
+
+
+def filter_sizes(sizes, limit=None, minimum=MIN_WINDOW_WIDTH):
+    """只保留宽度不超过上限的档位。
+
+    Androws 的画布最多和游戏渲染分辨率一样大，选更大的档位只会得到留白或拉伸，
+    所以下拉里只放「不超过渲染分辨率」的尺寸。
+    """
+    if not sizes:
+        return []
+    if not limit:
+        return [tuple(size) for size in sizes]
+    limit_width = int(limit[0])
+    return [tuple(size) for size in sizes
+            if minimum <= int(size[0]) <= limit_width]
+
+
+def measure_content(hwnd=None):
+    """实测「游戏画面实际画了多大」，返回 ``(客户区(w,h), 画面(w,h))``；抓不到返回 ``None``。"""
+    _windows()
+    window = find_game_window() if hwnd is None else (hwnd, '')
+    if window is None:
+        return None
+    hwnd = window[0]
+    client = client_size(hwnd)
+    bbox = content_bbox(capture_client(hwnd))
+    if bbox is None:
+        return client, None
+    return client, (bbox[2], bbox[3])
+
+
+def fit_window_to_content(hwnd=None):
+    """把窗口缩到「刚好装下 Androws 实际画出来的画面」，去掉留白。"""
+    measured = measure_content(hwnd)
+    if measured is None:
+        return False, '没找到 Androws 游戏窗口，请先在 Androws 里打开游戏'
+    _, content = measured
+    if content is None:
+        return False, '抓不到游戏画面，暂时没法贴合；请先让游戏窗口可见再试'
+    width, height = content
+    if width < MIN_WINDOW_WIDTH:
+        return False, f'画面尺寸异常（{width}*{height}），请手动调整窗口'
+    return resize_game_window(width, height, hwnd=hwnd)
+
+
+def _is_elevation_error(error):
+    """SetWindowPos/MoveWindow 因权限（UIPI）失败时返回 True。"""
+    if getattr(error, 'winerror', None) == 5:
+        return True
+    text = str(error).lower()
+    return 'access' in text or '拒绝访问' in text
+
+
+def current_window_size(hwnd=None):
+    """当前游戏窗口的客户区尺寸 ``(width, height)``；找不到窗口或没有 pywin32 返回 ``None``。"""
+    try:
+        _windows()
+    except RuntimeError:
+        return None
+    window = find_game_window() if hwnd is None else (hwnd, '')
+    if window is None:
+        return None
+    try:
+        return client_size(window[0])
+    except pywintypes.error:
+        return None
+
+
+def current_game_size(hwnd=None):
+    """当前游戏画面的尺寸 ``(width, height)``（客户区去掉 40px 工具栏）。"""
+    size = current_window_size(hwnd)
+    if not size:
+        return None
+    return game_view_size(*size)
+
+
+def resize_game_window(width, height, hwnd=None):
+    """把游戏画面调成 ``width x height``（客户区会自动加上 Androws 工具栏高度）。"""
+    try:
+        _windows()
+    except RuntimeError as error:
+        return False, str(error)
+    window = find_game_window() if hwnd is None else (hwnd, '')
+    if window is None:
+        return False, '没找到 Androws 游戏窗口，请先在 Androws 里打开游戏'
+    hwnd = window[0]
+    if not win32gui.IsWindow(hwnd):
+        return False, '游戏窗口已关闭，请重新打开游戏'
+    try:
+        border_width, border_height = frame_delta(hwnd)
+    except pywintypes.error as error:
+        return False, f'读取窗口尺寸失败：{error}'
+    client_width, client_height = client_target_size(width, height)
+    target_width, target_height = target_window_size(border_width, border_height,
+                                                     client_width, client_height)
+    size_text = f'{width}*{height}'
+    left, top, _, _ = win32gui.GetWindowRect(hwnd)
+    flags = win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE | win32con.SWP_SHOWWINDOW
+    try:
+        win32gui.SetWindowPos(hwnd, 0, left, top, target_width, target_height, flags)
+    except pywintypes.error as error:
+        if _is_elevation_error(error):
+            return False, ELEVATION_HINT
+        # 某些窗口不接受 SetWindowPos 的尺寸，退一步用 MoveWindow
+        try:
+            win32gui.MoveWindow(hwnd, left, top, target_width, target_height, True)
+        except pywintypes.error as fallback_error:
+            if _is_elevation_error(fallback_error):
+                return False, ELEVATION_HINT
+            return False, f'调整窗口失败：{fallback_error}'
+    for _ in range(10):
+        time.sleep(0.1)
+        try:
+            actual_width, actual_height = client_size(hwnd)
+        except pywintypes.error:
+            return False, '游戏窗口已关闭，请重新打开游戏'
+        if abs(actual_width - client_width) <= 4 and abs(actual_height - client_height) <= 4:
+            break
+    else:
+        return False, (f'窗口没有变成 {client_width}*{client_height}'
+                       f'（当前 {actual_width}*{actual_height}），请手动调整试试')
+    return True, (f'游戏窗口已调整为 {size_text}'
+                  f'（窗口客户区 {actual_width}*{actual_height}）')

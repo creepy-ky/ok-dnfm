@@ -82,6 +82,9 @@ class NoiseFilter(logging.Filter):
 
 _filter = NoiseFilter()
 
+# 装过滤器时确定一次：VERBOSE 模式下 apply() 也不能再把过滤器挂回去
+_active = True
+
 
 def apply() -> None:
     """把过滤器补到 ``ok`` logger 现有的每个 handler 上（幂等）。
@@ -89,6 +92,8 @@ def apply() -> None:
     ``config_logger()`` 会重建 stdout handler 并清空它的过滤器，所以每次任务初始化时
     再补一遍，命令行和 GUI 的日志才一致。
     """
+    if not _active:
+        return
     for handler in list(logging.getLogger('ok').handlers):
         if any(isinstance(existing, NoiseFilter) for existing in handler.filters):
             continue
@@ -98,12 +103,14 @@ def apply() -> None:
 def install(verbose: bool | None = None) -> bool:
     """挂上过滤器，返回是否真的启用（已装过/VERBOSE 模式返回 False）。"""
     global _installed
+    global _active
     if _installed:
         apply()
         return False
     if verbose is None:
         verbose = os.environ.get('DNFM_VERBOSE_LOGS') == '1'
     _installed = True
+    _active = not verbose
     if verbose:
         return False
 

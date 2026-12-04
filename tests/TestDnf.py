@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from src.dnf import daily_state, log_noise
+from src.dnf import androws, daily_state, game_window, log_noise
 from src.dnf.regions import REGIONS
 from src.tasks.DnfBaseTask import DnfBaseTask, FRAME_HEIGHT, FRAME_WIDTH, MAA_GAME_HEIGHT, MAA_GAME_TOP, MAA_WIDTH
 
@@ -144,32 +144,39 @@ class TestDailyState(unittest.TestCase):
 
 
 class TestPerCharacterDailyChoices(unittest.TestCase):
-    """批量-角色日常按角色勾选日常的选择逻辑。"""
+    """批量-角色日常按「角色设置」里每个角色的勾选执行。"""
 
     @staticmethod
-    def _make_task(config):
+    def _make_task():
         from src.tasks import dnf_char
 
         task = dnf_char.DnfBatchDailyTask.__new__(dnf_char.DnfBatchDailyTask)
         task.default_config = {}
-        task.config = config
+        task.config = {}
         return task
 
+    @staticmethod
+    def _labels(task, index, chosen):
+        with mock.patch.object(daily_state, 'daily_labels_for', lambda _index: chosen):
+            return [label for label, _option, _class, _kind in task.daily_choices_for(index)]
+
     def test_checked_items_filter_tasks(self):
-        task = self._make_task({daily_state.format_character(3): ['邮件', '分解']})
-        labels = [label for label, _option, _class, _kind in task.daily_choices_for(3)]
-        self.assertEqual(['邮件', '分解'], labels)
+        task = self._make_task()
+        self.assertEqual(['邮件', '分解'], self._labels(task, 3, ['邮件', '分解']))
 
     def test_missing_key_means_all_five(self):
-        # 「设置」里已经没有全局日常勾选了，没有独立配置的角色按五项全开处理
-        task = self._make_task({})
-        labels = [label for label, _option, _class, _kind in task.daily_choices_for(5)]
-        self.assertEqual(['商城', '喊话', '邮件', '神秘', '分解'], labels)
-        labels = [label for label, _option, _class, _kind in task.daily_choices_for(None)]
-        self.assertEqual(['商城', '喊话', '邮件', '神秘', '分解'], labels)
+        # 没配置过的角色按五项全开处理
+        task = self._make_task()
+        everything = ['商城', '喊话', '邮件', '神秘', '分解']
+        self.assertEqual(everything, self._labels(task, 5, everything))
+        self.assertEqual(everything, self._labels(task, None, everything))
 
-    def test_default_config_has_no_max_characters(self):
-        # 「批量-角色日常」不再限制单次处理数量，配置里也不该再出现 max characters
+    def test_empty_selection_returns_nothing(self):
+        task = self._make_task()
+        self.assertEqual([], self._labels(task, 7, []))
+
+    def test_default_config_holds_no_per_character_keys(self):
+        # 勾选已经搬到「游戏 → 角色设置」，任务自己的配置里不该再出现 01.xxx 这类键
         from src.tasks import dnf_char
 
         task = object.__new__(dnf_char.DnfBatchDailyTask)
@@ -177,14 +184,146 @@ class TestPerCharacterDailyChoices(unittest.TestCase):
         task.config_description = {}
         task.config_type = {}
         task.config = {}
-        with mock.patch.object(dnf_char.DnfBatchDailyTask, 'sync_character_configs', lambda self: None), \
-                mock.patch('ok.task.task.BaseTask.__init__', lambda self, *a, **k: None):
+        with mock.patch('ok.task.task.BaseTask.__init__', lambda self, *a, **k: None):
             dnf_char.DnfBatchDailyTask.__init__(task)
         self.assertNotIn('max characters', task.default_config)
+        self.assertEqual([], [key for key in task.default_config if key[:2].isdigit()])
 
-    def test_empty_selection_returns_nothing(self):
-        task = self._make_task({daily_state.format_character(7): []})
-        self.assertEqual([], task.daily_choices_for(7))
+
+class TestProgressDrivenBatch(unittest.TestCase):
+    """批量-角色日常按进度表执行：已完成的项跳过，五项全完成的角色不出现。"""
+
+    @staticmethod
+    def _make_task(labels_by_index, done_by_index):
+        from src.tasks import dnf_char
+
+        task = dnf_char.DnfBatchDailyTask.__new__(dnf_char.DnfBatchDailyTask)
+        task.default_config = {}
+        task.config = {}
+        patches = [
+            mock.patch.object(daily_state, 'daily_labels_for', lambda index: labels_by_index.get(index, [])),
+            mock.patch.object(daily_state, 'done_of', lambda index: done_by_index.get(index, [False] * len(daily_state.KINDS))),
+        ]
+        return task, patches
+
+    @staticmethod
+    def _labels(choices):
+        return [label for label, _option, _class, _kind in choices]
+
+    def test_pending_choices_skip_finished_items(self):
+        everything = ['商城', '喊话', '邮件', '神秘', '分解']
+        task, patches = self._make_task({1: everything}, {})
+        with patches[0], patches[1]:
+            # 商城、分解已经 ✓，这次只补中间三项
+            done = [True, False, False, False, True]
+            self.assertEqual(['喊话', '邮件', '神秘'], self._labels(task.pending_choices_for(1, done=done)))
+
+    def test_pending_targets_follow_roster_order(self):
+        everything = ['商城', '喊话', '邮件', '神秘', '分解']
+        roster = [{'index': 1, 'name': '甲'}, {'index': 2, 'name': '乙'}, {'index': 3, 'name': '丙'}]
+        done = {1: [True] * 5,                       # 今天全做完了 → 整段跳过
+                2: [False] * 5,                      # 一项没做 → 五项全补
+                3: [True, True, True, True, False]}  # 只差分解
+        task, patches = self._make_task({1: everything, 2: everything, 3: everything}, done)
+        with patches[0], patches[1], mock.patch.object(daily_state, 'load_roster', lambda: roster):
+            targets = task.pending_targets()
+        self.assertEqual([2, 3], [target['index'] for target in targets])
+        self.assertEqual(everything, self._labels(targets[0]['choices']))
+        self.assertEqual(['分解'], self._labels(targets[1]['choices']))
+
+    def test_character_without_choices_is_skipped(self):
+        task, patches = self._make_task({1: ['邮件'], 2: []}, {})
+        roster = [{'index': 1, 'name': '甲'}, {'index': 2, 'name': '乙'}]
+        with patches[0], patches[1], mock.patch.object(daily_state, 'load_roster', lambda: roster):
+            targets = task.pending_targets()
+        self.assertEqual([1], [target['index'] for target in targets])
+
+    def test_nothing_pending_means_empty(self):
+        task, patches = self._make_task({1: ['邮件']}, {1: [True] * 5})
+        with patches[0], patches[1], mock.patch.object(daily_state, 'load_roster', lambda: [{'index': 1, 'name': '甲'}]):
+            self.assertEqual([], task.pending_targets())
+
+    def test_run_walks_every_pending_character_in_order(self):
+        """run() 按名单顺序逐个切、切不到的跳过继续、只跑缺的项。"""
+        everything = ['商城', '喊话', '邮件', '神秘', '分解']
+        roster = [{'index': index, 'name': f'角色{index}'} for index in range(1, 5)]
+        done = {1: [True] * 5,                        # 全完成 → 不出现在计划里
+                2: [True, True, True, True, False],   # 只补分解
+                3: [False] * 5,                       # 切不到 → 跳过继续
+                4: [False] * 5}
+        task, patches = self._make_task({index: everything for index in range(1, 5)}, done)
+        switched, ran, lines = [], [], []
+
+        task.check_stop = lambda: None
+        task.ensure_game_ready = lambda: None
+        task.finish = lambda: None
+        task.info_set = lambda *args, **kwargs: None
+        task.log_info = lambda message: lines.append(message)
+        task.log_warning = lambda message: lines.append(message)
+        task.log_error = lambda message: lines.append(message)
+        task.switch_to_character = lambda target: switched.append(target['index']) or target['index'] != 3
+        task.run_daily_for_character = lambda choices, index=None: ran.append((index, self._labels(choices))) or len(choices)
+
+        with patches[0], patches[1], mock.patch.object(daily_state, 'load_roster', lambda: roster), \
+                mock.patch.object(daily_state, 'set_current_index', lambda index: None), \
+                mock.patch.object(daily_state, 'write_progress_markdown', lambda: None):
+            self.assertTrue(task.run())
+
+        self.assertEqual([2, 3, 4], switched)                      # 1 号全完成，不该被切换
+        self.assertEqual([(2, ['分解']), (4, everything)], ran)     # 3 号切失败，后面照常继续
+        self.assertTrue(any('切不到 03.角色3' in line for line in lines))
+
+
+class TestDailyChoicesStorage(unittest.TestCase):
+    """``configs/character_daily.json`` 的读写与旧数据迁移。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        os.makedirs(os.path.join(self.tmp, 'configs'), exist_ok=True)
+        roster = {'total': 2, 'characters': [
+            {'index': 1, 'name': '清浅酒洗涟漪'},
+            {'index': 2, 'name': '芙若芊芷茹芸'},
+        ]}
+        with open(os.path.join(self.tmp, 'configs', 'characters.json'), 'w', encoding='utf-8') as file:
+            json.dump(roster, file, ensure_ascii=False)
+        self.patches = [mock.patch.object(daily_state, 'app_root', return_value=self.tmp),
+                        mock.patch.object(daily_state, '_today', return_value='2026-12-01')]
+        for patch in self.patches:
+            patch.start()
+
+    def tearDown(self):
+        for patch in self.patches:
+            patch.stop()
+
+    def test_roundtrip_by_name(self):
+        self.assertTrue(daily_state.set_daily_labels(2, ['邮件', '分解']))
+        self.assertEqual(['邮件', '分解'], daily_state.daily_labels_for(2))
+        # 没配置过的角色默认五项全开
+        self.assertEqual(['商城', '喊话', '邮件', '神秘', '分解'], daily_state.daily_labels_for(1))
+        with open(daily_state.daily_choices_file(), encoding='utf-8') as file:
+            saved = json.load(file)
+        self.assertIn('芙若芊芷茹芸', saved['names'])
+
+    def test_empty_means_skip(self):
+        daily_state.set_daily_labels(1, [])
+        self.assertEqual([], daily_state.daily_labels_for(1))
+
+    def test_bad_labels_are_ignored(self):
+        daily_state.set_daily_labels(1, ['邮件', '不存在'])
+        self.assertEqual(['邮件'], daily_state.daily_labels_for(1))
+
+    def test_migrates_legacy_batch_config(self):
+        legacy = {'01.清浅酒洗涟漪': ['喊话'], '02.芙若芊芷茹芸': ['商城', '分解'],
+                  'back to town after task': True, 'dry run': False}
+        with open(os.path.join(self.tmp, 'configs', 'DnfBatchDailyTask.json'), 'w', encoding='utf-8') as file:
+            json.dump(legacy, file, ensure_ascii=False)
+        self.assertEqual(['喊话'], daily_state.daily_labels_for(1))
+        self.assertEqual(['商城', '分解'], daily_state.daily_labels_for(2))
+
+    def test_reset_all(self):
+        daily_state.set_daily_labels(1, [])
+        daily_state.reset_daily_choices()
+        self.assertEqual(['商城', '喊话', '邮件', '神秘', '分解'], daily_state.daily_labels_for(1))
 
 
 class TestStopSignal(unittest.TestCase):
@@ -371,6 +510,78 @@ class TestResolution(unittest.TestCase):
     def test_odd_ratio_rejected(self):
         with self.assertRaises(Exception):
             self.task.check_resolution(1024, 768)
+
+
+class TestGameSizes(unittest.TestCase):
+    """界面上的分辨率选项与校验。"""
+
+    def test_offered_sizes(self):
+        self.assertEqual(androws.GAME_SIZES, ((1280, 720), (1300, 730), (1366, 768), (1600, 900),
+                                              (1920, 1080), (2560, 1440)))
+
+    def test_is_supported_size(self):
+        for size in androws.GAME_SIZES:
+            self.assertTrue(androws.is_supported_size(*size))
+        self.assertFalse(androws.is_supported_size(1024, 768))
+        self.assertFalse(androws.is_supported_size('x', 'y'))
+
+    def test_format_size(self):
+        self.assertEqual(androws.format_size((1920, 1080)), '1920*1080')
+        self.assertEqual(androws.format_size((1366, 768)), '1366*768')
+
+    def test_filter_sizes_by_render_limit(self):
+        sizes = androws.GAME_SIZES
+        self.assertEqual(game_window.filter_sizes(sizes, (1920, 1080)),
+                         [(1280, 720), (1300, 730), (1366, 768), (1600, 900), (1920, 1080)])
+        self.assertEqual(game_window.filter_sizes(sizes, (1360, 762)), [(1280, 720), (1300, 730)])
+        self.assertEqual(game_window.filter_sizes(sizes, (1300, 730)), [(1280, 720), (1300, 730)])
+        self.assertEqual(game_window.filter_sizes(sizes, None), list(sizes))
+        self.assertEqual(game_window.filter_sizes(sizes, (900, 600)), [])
+
+    def test_effective_limit_prefers_smaller(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, 'configs', 'game_window.json')
+            with mock.patch.object(game_window, '_limit_path', return_value=target):
+                self.assertEqual(game_window.effective_limit((1920, 1080)), (1920, 1080))
+                self.assertIsNone(game_window.saved_max_canvas())
+                game_window.remember_canvas((1600, 900))
+                self.assertEqual(game_window.saved_max_canvas(), (1600, 900))
+                self.assertEqual(game_window.effective_limit((1920, 1080)), (1600, 900))
+                self.assertEqual(game_window.effective_limit((1360, 762)), (1360, 762))
+                game_window.remember_canvas((1280, 720))
+                self.assertEqual(game_window.saved_max_canvas(), (1600, 900))
+
+
+class TestGameWindow(unittest.TestCase):
+    """窗口尺寸换算（游戏画面 → 客户区 → 整窗）。"""
+
+    def test_target_window_size_adds_border(self):
+        self.assertEqual(game_window.target_window_size(8, 4, 1928, 1084), (1936, 1088))
+        self.assertEqual(game_window.target_window_size(0, 0, 1280, 760), (1280, 760))
+
+    def test_client_target_adds_toolbar(self):
+        self.assertEqual(game_window.client_target_size(1280, 720), (1280, 760))
+        self.assertEqual(game_window.client_target_size(1920, 1080), (1920, 1120))
+
+    def test_game_view_removes_toolbar(self):
+        self.assertEqual(game_window.game_view_size(1281, 759), (1281, 719))
+        self.assertEqual(game_window.game_view_size(1280, 720), (1280, 680))
+        self.assertEqual(game_window.game_view_size(1280, 20), (1280, 0))
+
+    def test_elevation_hint_is_actionable(self):
+        self.assertIn('管理员', game_window.ELEVATION_HINT)
+
+    def test_content_bbox_detects_padding(self):
+        import numpy as np
+        image = np.full((940, 1600, 3), 255, np.uint8)
+        rng = np.random.default_rng(7)
+        image[0:720, 0:1280] = rng.integers(0, 255, (720, 1280, 3), dtype=np.uint8)
+        self.assertEqual(game_window.content_bbox(image), (0, 0, 1280, 720))
+
+    def test_content_bbox_blank(self):
+        import numpy as np
+        self.assertIsNone(game_window.content_bbox(np.full((300, 400, 3), 255, np.uint8)))
+        self.assertIsNone(game_window.content_bbox(None))
 
 
 if __name__ == '__main__':

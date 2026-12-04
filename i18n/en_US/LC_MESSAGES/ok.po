@@ -16,8 +16,8 @@ msgstr "Open the character panel and switch to the next character whose mystic s
 msgid "批量-角色日常"
 msgstr "Batch - Character Dailies"
 
-msgid "遍历所有神秘商店可刷新的角色，依次完成所选的日常任务"
-msgstr "Find every character whose mystic shop can be refreshed and run the selected dailies on each of them"
+msgid "按「角色进度」表的顺序逐个角色补齐今天还没完成的日常，已完成的直接跳过"
+msgstr "Walk the character progress table from top to bottom and finish whatever dailies are still missing on each character, skipping the ones already marked done"
 
 msgid "商城-特别关注"
 msgstr "Mall - Special Follow"
@@ -63,3 +63,42 @@ msgstr "Open Progress File"
 
 msgid "✓ 已完成 · ✗ 失败或跳过 · — 今天还没跑 · 点「刷新」重新读取"
 msgstr "✓ done · ✗ failed or skipped · — not run yet · click Refresh to reload"
+
+msgid "显示设置"
+msgstr "Display Settings"
+
+msgid "游戏分辨率"
+msgstr "Game Resolution"
+
+msgid "应用"
+msgstr "Apply"
+
+msgid "恢复默认"
+msgstr "Reset to Default"
+
+msgid "需要在 Androws 里先打开游戏窗口；切换后如果顶部设备栏还显示旧分辨率，点一下设备旁边的刷新按钮即可。"
+msgstr "Open the game window in Androws first; if the device bar still shows the old resolution after switching, click the refresh button next to the device."
+
+msgid "只调整 Androws 游戏窗口，游戏内渲染分辨率不变。"
+msgstr "Only resizes the Androws game window; the in-game render resolution stays the same."
+
+msgid "以管理员身份重启"
+msgstr "Restart as Administrator"
+
+msgid "Androws 是管理员进程：若提示需要权限，请点「以管理员身份重启」，或关闭本程序后用「右键 → 以管理员身份运行」重新打开。"
+msgstr "Androws runs as administrator: if you get a permission error, click Restart as Administrator, or close this app and run it via right-click -> Run as administrator."
+
+msgid "贴合画面"
+msgstr "Fit to Picture"
+
+msgid "角色设置"
+msgstr "Character Settings"
+
+msgid "勾选每个角色要跑哪些日常；「批量-角色日常」按这里的勾选执行，五项全不勾 = 跳过该角色。"
+msgstr "Pick which dailies each character should run. Batch - Character Dailies follows these checkboxes; unchecking all five skips that character."
+
+msgid "全部勾选"
+msgstr "Check All"
+
+msgid "全部取消"
+msgstr "Uncheck All"

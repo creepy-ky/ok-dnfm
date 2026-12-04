@@ -51,6 +51,11 @@ _DISPLAY_STATE = {'id': None}
 #: 截图缓存：1080p 下一次 screencap 约 0.5s，0.2s 内的重复抓取直接复用
 _SCREEN_CACHE = {'frame': None, 'ts': 0.0}
 _SCREEN_CACHE_INTERVAL = 0.2
+#: 最近一次抓到的画面分辨率（界面切页时不必每次都重新 screencap）
+_FRAME_SIZE = {'size': None}
+
+#: 界面上可选的分辨率（16:9 横屏）
+GAME_SIZES = ((1280, 720), (1300, 730), (1366, 768), (1600, 900), (1920, 1080), (2560, 1440))
 
 _ADB_GLOBS = [
     r'D:\Program Files\Tencent\Androws\Application\*\adb.exe',
@@ -535,6 +540,48 @@ def forget_display_id():
     _DISPLAY_STATE['id'] = None
 
 
+def forget_screen_cache():
+    """丢掉缓存的截图（切换分辨率后必须调用，否则会一直读到旧尺寸的帧）。"""
+    _SCREEN_CACHE['frame'] = None
+    _SCREEN_CACHE['ts'] = 0.0
+
+
+def is_supported_size(width, height):
+    """是否是界面上提供的那几种分辨率。"""
+    try:
+        size = (int(width), int(height))
+    except (TypeError, ValueError):
+        return False
+    return size in GAME_SIZES
+
+
+def format_size(size):
+    """``(1920, 1080)`` → ``1920*1080``。"""
+    return f'{int(size[0])}*{int(size[1])}'
+
+
+def current_frame_size(client=None, device=None, force=False):
+    """当前游戏画面的分辨率 (宽, 高)，抓不到返回 None。
+
+    界面每次切页都会问一次，而一次 screencap 在 1080p 要 0.5s 以上，所以缓存最近
+    一次结果；``force=True`` 时强制重新抓一帧。
+    """
+    if not force and _FRAME_SIZE.get('size'):
+        return _FRAME_SIZE['size']
+    if client is None:
+        client = new_adb_client()
+    if device is None:
+        device = pick_device(client)
+    if device is None:
+        return _FRAME_SIZE.get('size')
+    forget_screen_cache()
+    frame = screencap(client, device)
+    if frame is None:
+        return _FRAME_SIZE.get('size')
+    height, width = frame.shape[:2]
+    _FRAME_SIZE['size'] = (int(width), int(height))
+    return _FRAME_SIZE['size']
+
 
 def _patch_device_manager():
     from ok.device.DeviceManager import DeviceManager
@@ -599,6 +646,8 @@ def _patch_device_manager():
         if frame is not None:
             _SCREEN_CACHE['frame'] = frame
             _SCREEN_CACHE['ts'] = time.time()
+            height, width = frame.shape[:2]
+            _FRAME_SIZE['size'] = (int(width), int(height))
         return frame
 
     def refresh_emulators(self, current=False):

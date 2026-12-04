@@ -12,7 +12,7 @@ both go through the Androws emulator's ADB (pure ADB mode, no Windows window cap
 | Task | What it does |
 | --- | --- |
 | Switch - Next Character | Opens the challenge-progress panel, selects the next row and taps Start Game |
-| Batch - Character Dailies | Finds characters whose mystic shop can be refreshed, switches to each and runs the selected dailies |
+| Batch - Character Dailies | Walks the character progress table from top to bottom and finishes whatever dailies are still missing, skipping the ones already marked done |
 | Mall - Special Follow | Opens the mall, switches to the Special Follow tab and buys what is available |
 | World - Daily Shout | Opens the chat panel, selects the world channel and shouts while the megaphone has charges |
 | Mail - Character Mail | Opens the mailbox, claims character mail when it is not empty |
@@ -21,13 +21,18 @@ both go through the Androws emulator's ADB (pure ADB mode, no Windows window cap
 
 Every task starts in town and returns to town when it finishes. The step-by-step flow of every task
 (what it recognises, what it taps, how success is judged) lives in **[docs/task-flows.md](docs/task-flows.md)**.
-In the batch task each character has its own selection: the task page lists one row per character
-(`01.清浅酒洗涟漪`, ...) with five checkboxes (mall / shout / mail / mystic / dismantle), processed in
-that fixed order. Unchecking all five skips that character; a character without its own row yet runs
-all five by default.
 
-The batch task has no cap on how many characters it handles: it keeps going while any character
-still shows a refreshable Mystic Shop. Press the stop button (or `F9`) to interrupt it.
+Which dailies each character runs is now ticked on the **Game -> Character Settings** page (one row per
+character with five checkboxes: mall / shout / mail / mystic / dismantle). A tick is saved immediately to
+`configs/character_daily.json`, keyed by **character name**, so reordering or renumbering the roster never
+shifts the selection. The batch task always runs them in the fixed order mall -> shout -> mail -> mystic ->
+dismantle; unchecking all five skips that character; a character that was never configured runs all five.
+
+The batch task is driven by the **character progress table**: it walks the roster from top to bottom and
+only runs the items that are not ✓ yet, so an interrupted or unfinished day resumes where it stopped
+instead of starting over. When everything is done it returns immediately without clicking anything.
+Characters are found by OCR name matching (similarity >= 0.6, exact name as fallback); characters that
+cannot be switched to are listed in the result and do not abort the run.
 
 Every task can be stopped at any time: after a stop it clicks nothing further and skips the
 "return to town" cleanup. If the display went to sleep (Androws power-save/lock screen) during a
@@ -41,6 +46,8 @@ failing on a black frame.
   (cached in `configs/display.json`; set `DNFM_DISPLAY_ID` to pin it)
 - adb server port is auto-detected (Androws may change it on every restart); the detected port is
   cached in `configs/adb_port.json`, set `DNFM_ADB_PORT` to pin it. Device serial is usually `emulator-5554`
+- the Display Settings page needs this program to run **as administrator** (Androws is an elevated
+  process); the page has a "Restart as administrator" button
 
 ## Install
 
@@ -70,9 +77,27 @@ $py = ".\.venv\Scripts\python.exe"
 $env:DNFM_DRY_RUN = "1"               # dry run: never clicks buy / dismantle / claim / send
 ```
 
-The GUI sidebar has a read-only "Character Progress" page under Game: one row per character with
-today's five dailies (✓ done / ✗ failed or skipped / — not run yet, the current character is marked
-with ▶). Refresh re-reads `configs/dnf_state.json`; Open Progress File opens `configs/char_progress.md`.
+The GUI sidebar has three custom pages under Game:
+
+- **Character Progress**: today's dailies as a dashboard - header (date, Reset today, Refresh), a big
+  number card ("still N to go" + segmented progress), the per-character list on the left (round index,
+  done count, auto-scrolled to the current character) and the selected character's five items on the
+  right (reason + status). Data comes from `configs/dnf_state.json` (cleared automatically on a new day);
+  "Reset today" clears one character after confirmation; "Open Progress File" opens `configs/char_progress.md`.
+- **Character Settings**: five checkboxes per character; a click is saved immediately to
+  `configs/character_daily.json` (keyed by nickname). "Select all / Clear all / Refresh" act on every
+  character. Unchecking all five skips that character.
+- **Display Settings**: resize the Androws game window to a common 16:9 size (1280x720 / 1300x730 /
+  1366x768 / 1600x900 / 1920x1080 / 2560x1440; the list only shows sizes that fit both the in-game render
+  resolution and the largest canvas measured to fill the window), or "Fit to content" to shrink the window
+  to the measured game picture. Only the window size changes, never the in-game render resolution.
+  Androws runs as administrator, so this program must too - the page has a "Restart as administrator"
+  button (needs `pywin32`, installed with ok-script).
+
+The UI uses an ok-bd2 styled palette: `src/ui/style/` holds the colour tokens (both light and dark are
+overridden), QSS, the MiSans font (`assets/fonts/`, shipped in the repo) and common widgets;
+`src/config.py` calls `install_ui_style()` once the Qt application exists, with the ok-bd2 blue
+(`#0F6CBD`) pinned as accent.
 
 Each task also has a dry-run setting on its task page: when enabled it only recognises and navigates,
 and never clicks Buy / Dismantle / Claim / Send.
@@ -88,8 +113,11 @@ set `$env:DNFM_VERBOSE_LOGS = "1"` before starting to see ok-script's full log.
 
 The batch task needs character index and name. Lookup order:
 `configs/characters.override.json` -> `configs/characters.json` -> `assets/characters.json`.
-Restart the app after editing the roster: per-character checkbox rows are rebuilt from it on startup,
-and rows whose index no longer exists are removed. New characters default to all five dailies on.
+Restart the app after editing the roster: the Character Progress and Character Settings pages follow the
+new list automatically. Ticks are keyed by **nickname** in `configs/character_daily.json`
+(`{"names": {"清浅酒洗涟漪": ["商城", ...]}}`), so reordering or renumbering never shifts them; on first run
+the old `NN.name` entries from the task config are migrated once. Renaming a character makes it a new
+character (all five on); its old nickname entries stay in the file but are no longer shown.
 
 ```json
 {
@@ -106,8 +134,11 @@ for your own roster.
 
 | What you want to change | Where |
 | --- | --- |
-| Which dailies each character runs | "Batch - Character Dailies" config page checkboxes (stored in `configs/DnfBatchDailyTask.json`) |
+| Which dailies each character runs | Game -> "Character Settings" checkboxes (stored in `configs/character_daily.json`, keyed by nickname) |
 | Character roster (name/index) | `configs/characters.override.json` -> `configs/characters.json` -> `assets/characters.json` |
+
+New characters (in the roster but never configured) default to all five on; uncheck them on the Character
+Settings page to skip, all five unchecked = skip that character.
 
 Daily completion and the progress table live in `configs/dnf_state.json` and
 `configs/char_progress.md` (reset automatically on a new day).
@@ -138,7 +169,8 @@ Daily completion and the progress table live in `configs/dnf_state.json` and
   continues as soon as it appears; a frame is captured at most once per 0.2 s.
 - **Log filtering**: `src/dnf/log_noise.py` drops framework noise (FeatureSet, window geometry,
   adb_connect...), keeps only the first and last OCR-init lines, and truncates lines over 320 chars.
-  `DNFM_VERBOSE_LOGS=1` disables the filter.
+  `DNFM_VERBOSE_LOGS=1` disables the filter (and `log_noise._active` keeps later `apply()` calls from
+  re-attaching it).
 - **The mystic shop is cart-based**: on every refresh the game auto-adds that round's gold items to the
   cart, so the task only settles: if a Buy button is there, buy; otherwise tap the free refresh button.
   Never tap the item cards on the left - that adds more to the cart and buys everything at once.
@@ -148,6 +180,17 @@ Daily completion and the progress table live in `configs/dnf_state.json` and
   The dark-frame threshold is 8, not 25, so dark dungeon scenes are not mistaken for a lock screen.
 - **Explicit search boxes**: ok-script's `find_one(name)` only searches around the template's own
   position, so every call passes a box built by `DnfBaseTask.box_maa()` / `box_rel()`.
+- **The batch task is driven by the progress table**: `pending_targets()` walks the roster in order and
+  keeps only items that are not ✓ yet, so an interrupted day resumes where it stopped. Characters are
+  located per screen by `scan_for_character()` (up to `min(16, max(3, count // 3 + 2))` sweeps); a
+  character that cannot be switched to is noted in the result and the run continues.
+- **Window resizing**: `src/dnf/game_window.py` changes the Androws game window's client area with
+  `SetWindowPos` (client area = game picture + 40 px toolbar, `GAME_TOOLBAR_HEIGHT`). The size list is
+  limited by the in-game render resolution and the largest canvas measured in `configs/game_window.json`;
+  "Fit to content" strips the empty margins (row/column grey std) and shrinks the window. Androws runs as
+  administrator, so this program needs to as well (UIPI error 5 -> `ELEVATION_HINT`).
+- **UI style**: `src/ui/style/` ships an ok-bd2 palette (light and dark tokens), QSS, the MiSans font
+  (`assets/fonts/`) and common widgets; `install_ui_style()` runs once the QApplication exists.
 
 ## Tests
 
@@ -169,12 +212,17 @@ $py = ".\.venv\Scripts\python.exe"
   mode; check each task once manually before the first real run.
 - The mall "Special Follow" buyable check depends on OCR reading the bottom-left tab and the
   bottom-right Buy button (position and colour).
+- Display Settings only changes the Androws window size, not the in-game render resolution; the list of
+  sizes is filtered by that resolution, and the program must run as administrator to move the window.
+- Colours follow the system light/dark mode (both palettes are overridden with ok-bd2 tokens); the MiSans
+  font ships in `assets/fonts/`.
 
 ## Packaging (portable build)
 
 A ready-made build lives at `dist/ok-dnfm-win32-portable.zip` (about 250 MB); unzip it and run
 `ok-dnfm.exe`. See the Chinese README for the full build steps
-(`pyinstaller main.spec`, then copy `assets/`, `i18n/` and `configs/`).
+(`pyinstaller main.spec`, then copy `assets/` - templates, characters.json and the fonts - `i18n/`
+and `configs/`).
 
 ## License / credits
 
