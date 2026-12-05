@@ -87,8 +87,8 @@ The GUI sidebar has three custom pages under Game:
 - **Character Settings**: five checkboxes per character; a click is saved immediately to
   `configs/character_daily.json` (keyed by nickname). "Select all / Clear all / Refresh" act on every
   character. Unchecking all five skips that character.
-- **Display Settings**: resize the Androws game window to a common 16:9 size (1280x720 / 1300x730 /
-  1366x768 / 1600x900 / 1920x1080 / 2560x1440; the list only shows sizes that fit both the in-game render
+- **Display Settings**: resize the Androws game window to a common 16:9 size (1280x720 / 1366x768 /
+  1600x900 / 1920x1080 / 2560x1440; the list only shows sizes that fit both the in-game render
   resolution and the largest canvas measured to fill the window), or "Fit to content" to shrink the window
   to the measured game picture. Only the window size changes, never the in-game render resolution.
   Androws runs as administrator, so this program must too - the page has a "Restart as administrator"
@@ -174,6 +174,13 @@ Daily completion and the progress table live in `configs/dnf_state.json` and
 - **The mystic shop is cart-based**: on every refresh the game auto-adds that round's gold items to the
   cart, so the task only settles: if a Buy button is there, buy; otherwise tap the free refresh button.
   Never tap the item cards on the left - that adds more to the cart and buys everything at once.
+  Before each refresh it also reads "daily free refreshes x/5" as a fallback: OCR often loses the word
+  free ("立即刷新" reads as "立服刷断"), so when the button text looks non-free the remaining count
+  decides; running 0 refreshes and 0 buys with no readable counter is recorded as failed/skipped.
+- **Robust mall entry**: after a character switch the town top bar may not be drawn yet, so the task
+  waits `wait_town_ready(8)`, retries the entry up to 6 rounds (closing sign-in/event pop-ups that cover
+  the bar) and falls back to returning to town and re-rendering. Inside the mall it waits for
+  `left_menu_ready()` before looking for "特别关注" (swiping early only pushes the list away).
 - **Power-save / lock screen wake-up**: a sleeping Androws display yields either a nearly black frame
   (mean ~2.6) or a lock page with "省电模式 / 滑动关闭" hints (mean 12-15). `ensure_awake()` checks at
   the start of each step and each loop iteration, sends `KEYCODE_WAKEUP` and swipes right to unlock.
@@ -184,8 +191,10 @@ Daily completion and the progress table live in `configs/dnf_state.json` and
   keeps only items that are not ✓ yet, so an interrupted day resumes where it stopped. Characters are
   located per screen by `scan_for_character()` (up to `min(16, max(3, count // 3 + 2))` sweeps); a
   character that cannot be switched to is noted in the result and the run continues.
-- **Window resizing**: `src/dnf/game_window.py` changes the Androws game window's client area with
-  `SetWindowPos` (client area = game picture + 40 px toolbar, `GAME_TOOLBAR_HEIGHT`). The size list is
+- **Window resizing**: `src/dnf/game_window.py` tries **pygetwindow -> two-step SetWindowPos ->
+  MoveWindow** on the Androws game window's client area (restoring a maximised/minimised window first);
+  whichever brings the client area to the target first (±4 px check) wins, and the result message names
+  the strategy. Client area = game picture + 40 px toolbar (`GAME_TOOLBAR_HEIGHT`). The size list is
   limited by the in-game render resolution and the largest canvas measured in `configs/game_window.json`;
   "Fit to content" strips the empty margins (row/column grey std) and shrinks the window. Androws runs as
   administrator, so this program needs to as well (UIPI error 5 -> `ELEVATION_HINT`).

@@ -322,8 +322,66 @@ def current_game_size(hwnd=None):
     return game_view_size(*size)
 
 
+def _restore_if_needed(hwnd):
+    """最大化/最小化时先还原：窗口在最大化状态下改尺寸不会生效。"""
+    try:
+        # pywin32 没有 IsZoomed，用 GetWindowPlacement 的 showCmd 判断
+        show_command = win32gui.GetWindowPlacement(hwnd)[1]
+        if show_command in (win32con.SW_SHOWMAXIMIZED, win32con.SW_SHOWMINIMIZED):
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+            time.sleep(0.25)
+    except pywintypes.error:
+        pass
+
+
+def _resize_with_pygetwindow(hwnd, left, top, width, height):
+    """pygetwindow 的 ``resizeTo``（内部同样走 SetWindowPos，但会先 restore）。"""
+    import pygetwindow
+
+    title = win32gui.GetWindowText(hwnd)
+    windows = [window for window in pygetwindow.getWindowsWithTitle(title) if window._hWnd == hwnd]
+    window = windows[0] if windows else pygetwindow.Win32Window(hwnd)
+    window.restore()
+    window.resizeTo(width, height)
+    return 'pygetwindow'
+
+
+def _resize_with_setwindowpos(hwnd, left, top, width, height):
+    """两步 SetWindowPos：先差 1px 再落到目标尺寸，逼 Androws 重新排版一次。"""
+    flags = (win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE
+             | win32con.SWP_SHOWWINDOW | win32con.SWP_FRAMECHANGED)
+    win32gui.SetWindowPos(hwnd, 0, left, top, width + 1, height + 1, flags)
+    time.sleep(0.12)
+    win32gui.SetWindowPos(hwnd, 0, left, top, width, height, flags)
+    return 'SetWindowPos'
+
+
+def _resize_with_movewindow(hwnd, left, top, width, height):
+    """MoveWindow：效果与 SetWindowPos 类似，但会带上重绘标志。"""
+    win32gui.MoveWindow(hwnd, left, top, width, height, True)
+    return 'MoveWindow'
+
+
+def _wait_client_size(hwnd, width, height, tries=10):
+    """等客户区变成目标尺寸，返回实测 ``(w, h)``；窗口被关掉返回 ``None``。"""
+    actual = (0, 0)
+    for _ in range(tries):
+        time.sleep(0.1)
+        try:
+            actual = client_size(hwnd)
+        except pywintypes.error:
+            return None
+        if abs(actual[0] - width) <= 4 and abs(actual[1] - height) <= 4:
+            return actual
+    return actual
+
+
 def resize_game_window(width, height, hwnd=None):
-    """把游戏画面调成 ``width x height``（客户区会自动加上 Androws 工具栏高度）。"""
+    """把游戏画面调成 ``width x height``（客户区会自动加上 Androws 工具栏高度）。
+
+    依次尝试 pygetwindow → 两步 SetWindowPos → MoveWindow，谁先把客户区
+    改成目标尺寸就算成功；返回的消息里会写明是哪一种生效的。
+    """
     try:
         _windows()
     except RuntimeError as error:
@@ -342,30 +400,32 @@ def resize_game_window(width, height, hwnd=None):
     target_width, target_height = target_window_size(border_width, border_height,
                                                      client_width, client_height)
     size_text = f'{width}*{height}'
+    _restore_if_needed(hwnd)
     left, top, _, _ = win32gui.GetWindowRect(hwnd)
-    flags = win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE | win32con.SWP_SHOWWINDOW
-    try:
-        win32gui.SetWindowPos(hwnd, 0, left, top, target_width, target_height, flags)
-    except pywintypes.error as error:
-        if _is_elevation_error(error):
-            return False, ELEVATION_HINT
-        # 某些窗口不接受 SetWindowPos 的尺寸，退一步用 MoveWindow
+
+    strategies = (
+        ('pygetwindow', _resize_with_pygetwindow),
+        ('SetWindowPos', _resize_with_setwindowpos),
+        ('MoveWindow', _resize_with_movewindow),
+    )
+    last_error = None
+    for name, action in strategies:
         try:
-            win32gui.MoveWindow(hwnd, left, top, target_width, target_height, True)
-        except pywintypes.error as fallback_error:
-            if _is_elevation_error(fallback_error):
+            used = action(hwnd, left, top, target_width, target_height)
+        except Exception as error:  # noqa: BLE001 - ImportError / pywintypes.error 都跳过换下一种
+            if _is_elevation_error(error):
                 return False, ELEVATION_HINT
-            return False, f'调整窗口失败：{fallback_error}'
-    for _ in range(10):
-        time.sleep(0.1)
-        try:
-            actual_width, actual_height = client_size(hwnd)
-        except pywintypes.error:
+            last_error = error
+            _log(f'{name} 调整失败：{error}')
+            continue
+        actual = _wait_client_size(hwnd, client_width, client_height)
+        if actual is None:
             return False, '游戏窗口已关闭，请重新打开游戏'
-        if abs(actual_width - client_width) <= 4 and abs(actual_height - client_height) <= 4:
-            break
-    else:
-        return False, (f'窗口没有变成 {client_width}*{client_height}'
-                       f'（当前 {actual_width}*{actual_height}），请手动调整试试')
-    return True, (f'游戏窗口已调整为 {size_text}'
-                  f'（窗口客户区 {actual_width}*{actual_height}）')
+        if abs(actual[0] - client_width) <= 4 and abs(actual[1] - client_height) <= 4:
+            return True, (f'游戏窗口已调整为 {size_text}（窗口客户区 {actual[0]}*{actual[1]}'
+                          f'，用 {used}）')
+        _log(f'{name} 之后客户区是 {actual[0]}*{actual[1]}，期望 {client_width}*{client_height}')
+    if last_error is not None:
+        return False, f'调整窗口失败：{last_error}'
+    return False, (f'窗口没有变成 {client_width}*{client_height}'
+                   f'（当前 {actual[0]}*{actual[1]}），请手动调整试试')

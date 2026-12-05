@@ -26,6 +26,8 @@ MALL_ENTRY_ROI = (0.55, 0.0, 0.45, 0.14)
 MALL_TITLE_ROI = (0.0, 0.0, 0.28, 0.16)
 #: 商城左侧页签栏
 LEFT_MENU_ROI = (0.0, 0.04, 0.24, 0.96)
+#: 左侧页签栏里常见的页签名（用来判断页签栏是否已经渲染出来）
+MENU_HINTS = ('推荐', '特别关注', '道具', '装扮', '积分商城', '充值')
 #: 右下角「购买」按钮
 BUY_ROI = (0.62, 0.70, 0.38, 0.30)
 #: 「确认」弹窗按钮的两个候选搜索区
@@ -68,28 +70,41 @@ class DnfShopSpecialFollowTask(DnfBaseTask):
         return chroma < 30 and 20 < brightness < 130
 
     # ------------------------------------------------------------------ 进入商城
-    def tap_mall_entry(self, max_tries=3):
-        """点城镇右上角的「商城」入口（切换角色后城镇可能还没渲染完，允许重试）。"""
+    def tap_mall_entry(self, max_tries=6):
+        """点城镇右上角的「商城」入口。
+
+        切换角色后城镇 UI 可能还没画完，或者中间弹出「每日签到/活动」弹窗把顶栏挡住，
+        所以每一轮都做一遍「关弹窗 → 窄 ROI → 整条顶栏 → 模板」再等 0.8s 重试。
+        """
         for attempt in range(max_tries):
             self.refresh_frame()
+            if self.is_event_modal():
+                self.log_info('关掉挡住顶栏的活动弹窗')
+                self.dismiss_event_modal()
+                self.sleep(0.4)
+                self.refresh_frame()
             found = self.ocr_match('商城', box=self.box_rel(MALL_ENTRY_ROI))
-            if found is not None:
-                self.click_found(found, '商城入口', after_sleep=0.6)
-                return True
-            if attempt == 0:
-                # 范围可能因为界面缩放而变化，退一步在整个顶部栏里找
+            if found is None:
+                # 范围可能因为界面缩放/分辨率变化而不准，退一步在整个顶部栏里找
                 for roi in ((0.45, 0.0, 0.55, 0.14), (0.30, 0.0, 0.70, 0.16)):
                     found = self.ocr_match('商城', box=self.box_rel(roi))
                     if found is not None:
-                        self.click_found(found, '商城入口', after_sleep=0.6)
-                        return True
+                        break
+            if found is None:
                 found = self.find_tpl('mall_entry', box=self.box_maa(800, 0, 500, 180, pad=0.02),
                                       threshold=0.55)
                 if found is not None:
                     self.click_found(found, '商城图标', after_sleep=0.6)
                     return True
-            self.sleep(1.0)
+                # 再退一步：整条顶栏用低阈值找图标（顶栏渲染慢/被半透明提示挡住时 OCR 会失败）
+                found = self.find_tpl('mall_entry', box=self.box_rel((0.45, 0.0, 0.55, 0.16)),
+                                      threshold=0.45)
+            if found is not None:
+                self.click_found(found, '商城入口', after_sleep=0.6)
+                return True
+            self.sleep(0.8)
         self.log_warning('没找到城镇的「商城」入口')
+        self.screenshot('没找到城镇的商城入口')
         return False
 
     def ensure_mall_open(self, max_tries=4):
@@ -107,9 +122,17 @@ class DnfShopSpecialFollowTask(DnfBaseTask):
                 self.ensure_return_to_town(3)
                 continue
             if not self.tap_mall_entry():
+                if attempt + 1 < max_tries:
+                    # 顶栏一直读不到：回城镇（顺手关掉残留面板）等界面重新渲染再试
+                    self.log_info('商城入口没找到，回城镇等界面重新渲染后重试')
+                    self.ensure_return_to_town(2)
+                    self.wait_town_ready(timeout=6)
+                    continue
                 return False
             # 点完就轮询，命中立刻返回，不做固定 sleep
             if self.wait_for(self.is_mall, timeout=4.0, interval=0.25):
+                # 商城面板出现后页签栏还可能没画出来，等它渲染好再往下走
+                self.wait_for(self.left_menu_ready, timeout=3.0, interval=0.3)
                 return True
         self.next_frame()
         ok = self.is_mall()
@@ -123,6 +146,12 @@ class DnfShopSpecialFollowTask(DnfBaseTask):
         self.log_debug('上滑页签栏找「特别关注」')
         self.swipe_relative(0.08, 0.90, 0.08, 0.30, duration=0.4, settle_time=0.7)
 
+    def left_menu_ready(self):
+        """左侧页签栏是否已经画出来（刚进商城时可能只有背景）。"""
+        boxes = self.ocr_roi(LEFT_MENU_ROI, log=False)
+        texts = [(box.name or '') for box in boxes]
+        return any(hint in text for hint in MENU_HINTS for text in texts)
+
     def open_special_follow(self, max_swipes=4):
         """在商城左侧页签里找到并点开「特别关注」。"""
         for attempt in range(max_swipes + 1):
@@ -132,6 +161,11 @@ class DnfShopSpecialFollowTask(DnfBaseTask):
                 self.click_found(found, '特别关注', after_sleep=1.5)
                 return True
             if attempt < max_swipes:
+                # 页签栏还没画出来时别滑，先等它渲染（滑了会把列表推走，反而更找不到）
+                if not self.left_menu_ready():
+                    self.log_debug('商城页签栏还没渲染出来，稍等再找')
+                    self.sleep(0.8)
+                    continue
                 self.scroll_left_menu()
         self.log_warning('没找到「特别关注」页签')
         return False
@@ -180,6 +214,13 @@ class DnfShopSpecialFollowTask(DnfBaseTask):
     def run(self):
         self.ensure_game_ready()
         self.check_stop()
+        # 顶栏还没画出来时直接找「商城」必然失败，先等城镇渲染完整（最多 8s，正常 1s 内返回）
+        if not self.is_town():
+            self.ensure_return_to_town(3)
+        if not self.is_town():
+            daily_state.mark_skipped('shop', '不在城镇界面')
+            return False
+        self.wait_town_ready(timeout=8)
         if not self.ensure_mall_open():
             daily_state.mark_skipped('shop', '未能进入商城')
             return False

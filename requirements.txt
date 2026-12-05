@@ -111,6 +111,8 @@ pynput==1.8.2
     # via ok-script
 python-multipart==0.0.33
     # via mcp
+pygetwindow==0.0.9
+pyrect==0.2.0
 pywin32==311
     # via
     #   mcp

@@ -92,8 +92,8 @@ python -m pip install --index-url https://pypi.org/simple/ --no-deps --upgrade -
   「重置今日记录」按角色清空（带确认），点「打开进度表」可直接打开 `configs/char_progress.md`。
 - **角色设置**：给每个角色勾选要跑哪几项日常，点一下即保存到 `configs/character_daily.json`
   （按昵称保存）；「全部勾选 / 全部取消 / 刷新」批量操作，五项全不勾 = 跳过这个角色。
-- **显示设置**：把 Androws 游戏窗口调成常见 16:9 分辨率（1280x720 / 1300x730 / 1366x768 /
-  1600x900 / 1920x1080 / 2560x1440，下拉只列不超过「渲染分辨率」和「实测能铺满的最大画面」的档位），
+- **显示设置**：把 Androws 游戏窗口调成常见 16:9 分辨率（1280x720 / 1366x768 / 1600x900 /
+  1920x1080 / 2560x1440，下拉只列不超过「渲染分辨率」和「实测能铺满的最大画面」的档位），
   或点「贴合画面」按实测画面自动缩窗口。只改窗口大小，不改游戏内渲染分辨率；Androws 是管理员进程，
   本程序也要以管理员身份运行，界面里有「以管理员身份重启」按钮（需要 `pywin32`，随 ok-script 一起装）。
 
@@ -194,6 +194,8 @@ $env:DNFM_DRY_RUN = "1"; & ".\.venv\Scripts\python.exe" tests\run_task.py batch
   「购买」→ 弹窗「购买物品」→ 再点「购买」→ 「完成购买」弹窗点「确认」。
   所以任务只做两件事：**有「购买」按钮就结算，没有就点「免费 立即刷新」**；
   千万不要去点左边的商品卡（那是往购物车里加购，会把一堆东西一次买光）。
+  刷新前还会读「每日免费刷新 x/5」兜底——OCR 常把「免费」读丢（「立即刷新」会读成「立服刷断」），
+  按钮文字不可靠时按剩余次数判断；次数读不到、又什么都没做，会记「失败/跳过」而不是算完成。
 - **日志只留有用的**：`src/dnf/log_noise.py` 给 ok-script 的 logger 挂过滤器，
   丢掉 FeatureSet/MainWindow geometry/adb_connect 之类的框架噪音，OCR 初始化只留首尾两行，
   单行超过 320 字符截断；`DNFM_VERBOSE_LOGS=1` 可关掉过滤（VERBOSE 模式下后续 `apply()`
@@ -203,11 +205,16 @@ $env:DNFM_DRY_RUN = "1"; & ".\.venv\Scripts\python.exe" tests\run_task.py batch
 - **批量以进度表为准**：`pending_targets()` 按名单顺序算「还有哪几项没 ✓」，只跑这些项；
   不再用 `guard` 保险丝和 `excluded` 集合（列表有限，每个角色最多跑一次）；
   逐屏找角色用 `scan_for_character()`（人数多时多滑几屏，最多 16 屏），切不到只记入「结果」不中断整批。
-- **窗口尺寸调整**：`src/dnf/game_window.py` 用 `SetWindowPos` 改 Androws 游戏窗口客户区
-  （客户区 = 游戏画面 + 40px 工具栏，`GAME_TOOLBAR_HEIGHT`）；下拉档位受「渲染分辨率」和
-  `configs/game_window.json` 里实测能铺满的最大画面限制；「贴合画面」用每行/每列灰度标准差
-  切掉留白再缩窗口。Androws 是管理员进程，本程序需要以管理员身份运行才能改它的窗口。
-- **界面风格**：`src/ui/style/` 一套浅色主题（ok-bd2 的配色 token / QSS / MiSans 字体 /
+- **进商城更稳**：切角色后先 `wait_town_ready(8)` 等城镇顶栏渲染完整，入口最多重试 6 轮，
+  每轮顺手关掉挡住顶栏的签到/活动弹窗；点不到会回城等界面重渲染再试。进商城后还要等
+  `left_menu_ready()` 确认左侧页签栏画出来，再找「特别关注」（否则上滑只会把列表推走）。
+- **窗口尺寸调整**：`src/dnf/game_window.py` 依次尝试 **pygetwindow → 两步 SetWindowPos →
+  MoveWindow** 改 Androws 游戏窗口客户区（最大化/最小化先 restore），哪种先把客户区改成目标
+  尺寸就算成功（±4px 校验，返回消息里写明用的哪种）。客户区 = 游戏画面 + 40px 工具栏
+  （`GAME_TOOLBAR_HEIGHT`）；下拉档位受「渲染分辨率」和 `configs/game_window.json` 里实测能
+  铺满的最大画面限制；「贴合画面」用每行/每列灰度标准差切掉留白再缩窗口。Androws 是管理员
+  进程，本程序需要以管理员身份运行才能改它的窗口。
+- **界面风格**：`src/ui/style/` 一套 ok-bd2 配色（浅/深两套 token / QSS / MiSans 字体 /
   常用组件），`install_ui_style()` 在 QApplication 建好后调用；字体在 `assets/fonts/`，随仓库分发。
 - **搜索区域必须显式传入**：ok-script 的 `find_one(name)` 不传 `box` 只在模板自身标注位置
   的极小范围内搜索，因此所有调用都通过 `DnfBaseTask.box_maa()` / `box_rel()` 传入区域。

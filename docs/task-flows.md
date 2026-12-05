@@ -68,6 +68,9 @@ ensure_game_ready()          # 等模拟器/游戏就绪，唤醒屏幕，确保
 `finish()`（`src/tasks/DnfBaseTask.py:581`）：任务配置 `back to town after task` 为真（默认）
 且没有停止请求时，`ensure_return_to_town(3)` 回到城镇；回不去只警告、不判失败。
 
+关面板（`close_panel()`）先点左上返回箭头，最多点 2 次；界面标题还没变说明中间压着确认弹窗，
+再按一次返回键兜底（`press_back()`），不再多做无用工。
+
 ### 1.7 分辨率与 ADB display id
 
 - 帧尺寸不再固定：`check_resolution()` 接受任意 16:9 横屏（实测 `1360x762`、`1920x1080`），
@@ -91,15 +94,22 @@ ensure_game_ready()          # 等模拟器/游戏就绪，唤醒屏幕，确保
 ### 1.9 显示设置：游戏窗口尺寸（`src/dnf/game_window.py`）
 
 Androws 的虚拟屏分辨率存在它自己的加密配置里，adb 的 `wm size` 改不动；但「地下城与勇士：起源」
-是普通 Windows 窗口，界面「游戏 → 显示设置」通过 `SetWindowPos` 直接调窗口客户区：
+是普通 Windows 窗口，界面「游戏 → 显示设置」通过改窗口尺寸间接调游戏画面：
 
 - 窗口客户区 = 游戏画面 + Androws 顶部工具栏 `GAME_TOOLBAR_HEIGHT = 40` 像素，
   `client_target_size()` / `game_view_size()` 负责加减这 40px，否则画面会被裁掉一条；
-- 下拉档位来自 `androws.GAME_SIZES`，再用 `effective_limit()` 取「渲染分辨率」与
-  「实测能铺满的最大画面（`configs/game_window.json`）」中较小的那个过滤，避免选了更大的档位只得留白；
+- 下拉档位来自 `androws.GAME_SIZES`（1280x720 / 1366x768 / 1600x900 / 1920x1080 / 2560x1440），
+  再用 `effective_limit()` 取「渲染分辨率」与「实测能铺满的最大画面（`configs/game_window.json`）」
+  中较小的那个过滤，避免选了更大的档位只得留白；
+- `resize_game_window()` 按 **pygetwindow → 两步 SetWindowPos → MoveWindow** 依次尝试，
+  谁先把客户区改成目标尺寸就算成功，返回消息里写明哪种策略生效：
+  - 最大化/最小化状态下改尺寸不生效，`_restore_if_needed()` 用 `GetWindowPlacement` 判断后先 `SW_RESTORE`；
+  - pygetwindow 的 `resizeTo` 内部同样走 SetWindowPos，但会先 restore，部分窗口只吃这一套；
+  - 两步 SetWindowPos 先差 1px 再落目标尺寸，逼 Androws 重新排版一次；
+  - 每种策略后都等 `_wait_client_size()`（±4px，最多 1s）确认，失败换下一种；
 - 「贴合画面」= `fit_window_to_content()`：PrintWindow 抓客户区（纯色时退回屏幕拷贝），
   用每行/每列灰度标准差切掉留白（`content_bbox()`），再把窗口缩到内容大小；
-- Androws.exe 是管理员进程，本程序也必须以管理员身份运行，否则 `SetWindowPos` 报错误 5；
+- Androws.exe 是管理员进程，本程序也必须以管理员身份运行，否则窗口 API 报错误 5（UIPI）；
   界面提示并提供「以管理员身份重启」（`ShellExecuteW("runas")`，UAC 取消算失败）；
 - 只改窗口大小，**不改游戏内渲染分辨率**；顶部设备栏显示的分辨率要等 ok-script 刷新设备后才更新。
 
@@ -265,8 +275,10 @@ open_char_panel() → scan_for_character(index, name)   # 逐屏往下滑找名�
 
 ```
 ensure_game_ready()
+ → 不在城镇先回城；再 wait_town_ready(timeout=8) 等顶栏画完整（切角色后城镇 UI 可能还没渲染）
  → ensure_mall_open()  最多 4 次: 已在商城→过; 活动弹窗→ESC; 不在城镇→回城; 点右上「商城」
- → open_special_follow(): 左侧 OCR「特别关注」，没有就上滑页签栏（最多 4 次）
+ → open_special_follow(): 左侧 OCR「特别关注」，没有就上滑页签栏（最多 4 次；
+   页签栏还没渲染出来时先等它渲染，不滑——滑了会把列表推走反而更找不到）
  → buy_or_done(): detect_buy_button() → 灰/可点判定 → 点购买后 wait_for(确认弹窗, 3s)
  → 成功 mark_done 并 info_set('结果')；失败 mark_skipped
 finally: finish()
@@ -274,7 +286,11 @@ finally: finish()
 
 细节：
 
-- 商城入口找不到时退到顶部栏两个更宽 ROI，再退 `mall_entry` 模板（0.55）；
+- `tap_mall_entry()` 最多 6 轮，每轮都做「关活动弹窗 → 窄 ROI OCR → 整条顶栏两个更宽 ROI →
+  `mall_entry` 模板 0.55 → 整条顶栏低阈值 0.45」，每次间隔 0.8s；点不到会截图留档；
+- 顶栏被「每日签到/活动」弹窗挡住时，先用 `is_event_modal()` 判断并 `dismiss_event_modal()` 关掉；
+- `ensure_mall_open()` 在入口找不到且还有重试次数时，回城镇 `wait_town_ready(6)` 再试，
+  让界面重新渲染；进商城后还会 `wait_for(left_menu_ready, 3s)` 等左侧页签栏画出来；
 - 活动弹窗用 `KEYCODE_ESCAPE` 关闭（display id 会用 `display_for_input()`）；
 - 「购买」灰色判定只有色度 < 30 且亮度 20–130：商店界面是亮色，灰色按钮几乎无饱和；
 - 「确认」按钮要求中心 x > 画宽 45%，避开左边「取消」；
@@ -348,19 +364,24 @@ ensure_game_ready() → 不在城镇先回城
 → open_mystic_shop() 最多 3 次:
      adventure_entry 模板(0.85) 或 OCR「冒险」
      → menu_mystic_shop 模板(0.80) 或 OCR「神秘商店」
-     → 8 × 0.6s 轮询界面出现
+     → 10 × 0.6s 轮询：先 is_mystic_shop()，再要求「免费次数可读」或「刷新按钮有字」才算真进店
+       （只看到左上角标题时底部按钮还没渲染，误判会导致后面「不再免费」直接停）
 → refresh_and_buy() 循环（最多 limit*2+4 轮，limit 默认 5）:
      有「购买」按钮 → buy_current_cart()（演练模式只记录）→ finish_purchase()
      没有「购买」且免费次数 > 0 → tap_free_refresh()
      免费次数为 0 或达到上限 → 停
-→ 成功 mark_done('刷新 N 次，购买 M 次[，剩余免费 K]')；进不去 mark_skipped
+→ 成功 mark_done('刷新 N 次，购买 M 次[，剩余免费 K]')；进不去 mark_skipped；
+  一次没刷新也没购买、又读不到免费次数 → mark_skipped('没读到免费刷新次数，未刷新也未购买')，不记完成
 finally: finish()
 ```
 
 细节：
 
 - 免费次数计数器：`COUNTER_RE = (\d+)\s*/\s*(\d+)`，在读到的列表里排除「总数 50」的每周计数，
-  取「当前/上限」；`refresh_is_free()` 判断当前刷新是否免费（免费次数 > 0）。
+  取「当前/上限」；`_free_counter(tries=2)` 读不到会等 0.4s 重读，仍读不到返回 `None`。
+- `refresh_is_free()`：按钮文字里有没有「免费」；读不到文字时返回 `None`（不知道）。
+- `tap_refresh()` 因此不只看按钮文字：文字没有「免费」时，用「每日免费刷新 x/5」的剩余次数兜底
+  （OCR 常把「免费」读丢，实测「立即刷新」会读成「立服刷断」），剩余次数 > 0 就继续刷。
 - 购买结算 `finish_purchase()`：最多 8 次；出现「金币不足 / 无法购买 / 已达上限」等失败提示时
   点确认并放弃；出现「确认 / 确定」就点；购买按钮消失 = 结算完成。
 - 购买后弹「购买物品」找不到「购买」按钮时，尝试关闭弹窗，避免卡死。
@@ -427,6 +448,10 @@ $py = ".\.venv\Scripts\python.exe"
 | 批量「没跑完」 | 进度表里 —/✗ 的项才是下次要补的；`pending_targets()` 是否按名单顺序全部列出 |
 | 批量切不到某个角色 | 选角面板里那一屏是否滑到；`scan_for_character()` 的名字模糊匹配是否 ≥ 0.6 |
 | 停不下来 | 是否在某处裸 `sleep()` 而没有 `check_stop()` |
+| 商城入口找不到 | 切角色后城镇顶栏可能还没渲染；`tap_mall_entry()` 会重试 6 轮并关掉签到/活动弹窗，`ensure_mall_open()` 还会回城重试 |
+| 进商城后找不到「特别关注」 | 页签栏可能还没画出来（`left_menu_ready()`），任务会先等渲染再上滑 |
+| 神秘商店「0 次刷新也算完成」/直接停 | 免费次数读不到时 `_free_counter(tries=2)` 会重读；一次没刷新也没购买会记 skipped 而不是完成 |
+| 显示设置调整失败 | 窗口是否最大化（会先 restore）；日志里会写明是 pygetwindow / SetWindowPos / MoveWindow 哪种生效 |
 | 显示设置报「需要管理员」 | Androws 是管理员进程，本程序也要用「以管理员身份重启」 |
 
 ---

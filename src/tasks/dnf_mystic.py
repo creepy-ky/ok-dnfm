@@ -74,24 +74,34 @@ class DnfMysticShopTask(DnfBaseTask):
             return False
         if self.ocr_match('神秘商店', box=self.box_rel((0.0, 0.0, 0.14, 0.06))):
             return True
-        return self._refresh_text() != '' or self._free_counter() is not None
+        return self._refresh_text() != '' or self._free_counter(tries=1) is not None
 
     def _refresh_text(self):
         """刷新按钮上的文字（含「免费」时说明当前刷新不花钻石）。"""
         boxes = self.ocr_roi(REFRESH_ROI, log=False)
         return ''.join((box.name or '').replace(' ', '') for box in boxes)
 
-    def _free_counter(self):
-        """解析「每日免费刷新 x/5」，返回剩余次数（排除「每周 N/50」）。"""
-        boxes = self.ocr_roi(FREE_COUNT_ROI, log=False)
-        joined = ' '.join((box.name or '') for box in boxes)
-        for current, total in COUNTER_RE.findall(joined):
-            if total.strip() != '50':
-                return int(current)
+    def _free_counter(self, tries=2):
+        """解析「每日免费刷新 x/5」，返回剩余次数（排除「每周 N/50」）。
+
+        刚进商店时按钮文字可能还没渲染出来，读不到就稍等重试。
+        """
+        for attempt in range(max(int(tries), 1)):
+            boxes = self.ocr_roi(FREE_COUNT_ROI, log=False)
+            joined = ' '.join((box.name or '') for box in boxes)
+            for current, total in COUNTER_RE.findall(joined):
+                if total.strip() != '50':
+                    return int(current)
+            if attempt + 1 < max(int(tries), 1):
+                self.sleep(0.4)
         return None
 
     def refresh_is_free(self):
-        return '免费' in self._refresh_text()
+        """刷新按钮上有没有「免费」字样；读不到文字时返回 None（不知道）。"""
+        text = self._refresh_text()
+        if not text:
+            return None
+        return '免费' in text
 
     def buy_button(self):
         """右下角购物车「购买」按钮（灰掉的「购买」不算）。"""
@@ -146,10 +156,14 @@ class DnfMysticShopTask(DnfBaseTask):
             if not self.tap_mystic_menu_item():
                 self.sleep(0.8 + 0.4 * attempt)
                 continue
-            for _ in range(8):
+            for _ in range(10):
                 self.sleep(0.6)
                 self.refresh_frame()
-                if self.is_mystic_shop():
+                # 不能只看 is_mystic_shop：它允许「只看到左上角标题」就算进店，
+                # 此时底部的免费次数/刷新按钮还没渲染，后面会误判「不再免费」。
+                if not self.is_mystic_shop():
+                    continue
+                if self._free_counter(tries=1) is not None or self._refresh_text():
                     return True
         self.log_warning('没能进入神秘商店')
         return False
@@ -215,10 +229,20 @@ class DnfMysticShopTask(DnfBaseTask):
 
     # ------------------------------------------------------------------ 刷新
     def tap_refresh(self):
-        """点一次「免费 立即刷新」。"""
-        if not self.refresh_is_free():
-            self.log_info(f'刷新不再免费（{self._refresh_text()}），停止刷新')
-            return False
+        """点一次「免费 立即刷新」。
+
+        OCR 经常把「免费」读丢（实测「立即刷新」读成「立服刷断」），所以按钮文字
+        不可靠时用「每日免费刷新 x/5」的剩余次数兜底判断。
+        """
+        free = self.refresh_is_free()
+        if free is not True:
+            remaining = self._free_counter()
+            if remaining is not None and remaining > 0:
+                self.log_info(f'刷新按钮没读到「免费」（{self._refresh_text()}），'
+                              f'但免费次数还有 {remaining}，继续刷新')
+            else:
+                self.log_info(f'刷新不再免费（{self._refresh_text()}），停止刷新')
+                return False
         found = self.ocr_match('立即刷新', box=self.box_rel(REFRESH_ROI))
         if found is None:
             found = self.ocr_match('刷新', box=self.box_rel(REFRESH_ROI))
@@ -240,10 +264,12 @@ class DnfMysticShopTask(DnfBaseTask):
         loops = max_loops or (limit * 2 + 4)
         bought = 0
         refreshed = 0
+        last_remaining = None
         for loop in range(loops):
             self.check_stop()
             self.refresh_frame()
             remaining = self._free_counter()
+            last_remaining = remaining
             cost = self.coin_cost_text()
             self.log_info(f'第 {loop + 1} 轮：免费刷新剩余 {remaining}，购物车 {cost or "空"}')
             if self.buy_button() is not None:
@@ -251,9 +277,9 @@ class DnfMysticShopTask(DnfBaseTask):
                     bought += 1
                     continue
                 if self.dry_run:
-                    return bought, refreshed
+                    return bought, refreshed, last_remaining
                 self.log_warning('购买没有走通，停止购买')
-                return bought, refreshed
+                return bought, refreshed, last_remaining
             if refreshed >= limit:
                 self.log_info(f'已经刷新 {refreshed} 次，到达上限')
                 break
@@ -263,7 +289,7 @@ class DnfMysticShopTask(DnfBaseTask):
             if not self.tap_refresh():
                 break
             refreshed += 1
-        return bought, refreshed
+        return bought, refreshed, last_remaining
 
     # ------------------------------------------------------------------ 主流程
     def run(self):
@@ -272,8 +298,9 @@ class DnfMysticShopTask(DnfBaseTask):
             daily_state.mark_skipped('mystic', '没能进入神秘商店')
             return False
         bought = refreshed = 0
+        remaining = None
         try:
-            bought, refreshed = self.refresh_and_buy()
+            bought, refreshed, remaining = self.refresh_and_buy()
         except TaskDisabledException:
             # 用户点了停止：原样往上抛，不要被「单个任务异常」的兜底吞掉
             raise
@@ -283,7 +310,13 @@ class DnfMysticShopTask(DnfBaseTask):
             return False
         finally:
             self.finish()
-        remaining = self._free_counter()
+        if remaining is None and refreshed == 0 and bought == 0:
+            # 免费次数读不到、也什么都没干：不能记完成，否则会像 #11 角色那样「0 次刷新也算完成」
+            reason = '没读到免费刷新次数，未刷新也未购买'
+            self.log_warning(f'刷新-神秘商店：{reason}')
+            daily_state.mark_skipped('mystic', reason)
+            self.info_set('结果', reason)
+            return False
         reason = f'刷新 {refreshed} 次，购买 {bought} 次'
         if remaining:
             reason += f'，剩余免费 {remaining}'

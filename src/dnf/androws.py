@@ -55,7 +55,7 @@ _SCREEN_CACHE_INTERVAL = 0.2
 _FRAME_SIZE = {'size': None}
 
 #: 界面上可选的分辨率（16:9 横屏）
-GAME_SIZES = ((1280, 720), (1300, 730), (1366, 768), (1600, 900), (1920, 1080), (2560, 1440))
+GAME_SIZES = ((1280, 720), (1366, 768), (1600, 900), (1920, 1080), (2560, 1440))
 
 _ADB_GLOBS = [
     r'D:\Program Files\Tencent\Androws\Application\*\adb.exe',

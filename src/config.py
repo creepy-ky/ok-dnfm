@@ -34,7 +34,7 @@ install_log_noise()
 # 换一套界面风格（配色/MiSans 字体/字号阶梯），在 QApplication 建好之后才生效
 install_ui_style()
 
-version = "1.3.0"
+version = "1.3.1"
 # 上传时由 scripts/bump_version.py 与 pyproject.toml 同步，打包时 PyAppify 也可能覆盖
 
 gui_config = {

@@ -10,10 +10,12 @@ import os
 import re
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 from src.dnf import androws, daily_state, game_window, log_noise
 from src.dnf.regions import REGIONS
+from src.tasks import dnf_mystic
 from src.tasks.DnfBaseTask import DnfBaseTask, FRAME_HEIGHT, FRAME_WIDTH, MAA_GAME_HEIGHT, MAA_GAME_TOP, MAA_WIDTH
 
 
@@ -326,6 +328,70 @@ class TestDailyChoicesStorage(unittest.TestCase):
         self.assertEqual(['商城', '喊话', '邮件', '神秘', '分解'], daily_state.daily_labels_for(1))
 
 
+class TestResizeStrategies(unittest.TestCase):
+    """``resize_game_window`` 按 pygetwindow → SetWindowPos → MoveWindow 依次尝试。"""
+
+    def _patch_common(self, stack):
+        stack.append(mock.patch.object(game_window, '_windows', lambda: None))
+        stack.append(mock.patch.object(game_window, 'find_game_window', return_value=(1, 'game')))
+        stack.append(mock.patch.object(game_window, 'frame_delta', return_value=(8, 4)))
+        stack.append(mock.patch.object(game_window, '_restore_if_needed', lambda hwnd: None))
+        # 1280*720 的目标客户区是 1280*760
+        stack.append(mock.patch.object(game_window, '_wait_client_size', return_value=(1280, 760)))
+        stack.append(mock.patch.object(game_window.win32gui, 'IsWindow', return_value=True))
+        stack.append(mock.patch.object(game_window.win32gui, 'GetWindowRect',
+                                       return_value=(0, 0, 100, 100)))
+        for patch in stack:
+            patch.start()
+
+    def test_falls_back_when_pygetwindow_missing(self):
+        order = []
+        patches = []
+
+        def missing(*_args):
+            order.append('pygetwindow')
+            raise ImportError("No module named 'pygetwindow'")
+
+        def succeed(*_args):
+            order.append('setwindowpos')
+            return 'SetWindowPos'
+
+        try:
+            self._patch_common(patches)
+            patches.append(mock.patch.object(game_window, '_resize_with_pygetwindow', missing))
+            patches.append(mock.patch.object(game_window, '_resize_with_setwindowpos', succeed))
+            for patch in patches[-2:]:
+                patch.start()
+            ok, message = game_window.resize_game_window(1280, 720)
+        finally:
+            for patch in reversed(patches):
+                patch.stop()
+        self.assertTrue(ok)
+        self.assertIn('SetWindowPos', message)
+        self.assertIn('1280*760', message)
+        self.assertEqual(['pygetwindow', 'setwindowpos'], order)
+
+    def test_reports_failure_when_size_never_matches(self):
+        patches = [mock.patch.object(game_window, '_resize_with_pygetwindow',
+                                     mock.Mock(return_value='pygetwindow')),
+                   mock.patch.object(game_window, '_resize_with_setwindowpos',
+                                     mock.Mock(return_value='SetWindowPos')),
+                   mock.patch.object(game_window, '_resize_with_movewindow',
+                                     mock.Mock(return_value='MoveWindow'))]
+        try:
+            self._patch_common(patches)
+            # 最后再打一次补丁，让实测尺寸永远停在不匹配的值
+            patches.append(mock.patch.object(game_window, '_wait_client_size',
+                                             return_value=(1366, 807)))
+            patches[-1].start()
+            ok, message = game_window.resize_game_window(1280, 720)
+        finally:
+            for patch in reversed(patches):
+                patch.stop()
+        self.assertFalse(ok)
+        self.assertIn('1280*760', message)
+
+
 class TestStopSignal(unittest.TestCase):
     """GUI 停止按钮（task.disable()）与进程退出（exit_event）都要能被任务感知。"""
 
@@ -516,13 +582,15 @@ class TestGameSizes(unittest.TestCase):
     """界面上的分辨率选项与校验。"""
 
     def test_offered_sizes(self):
-        self.assertEqual(androws.GAME_SIZES, ((1280, 720), (1300, 730), (1366, 768), (1600, 900),
+        self.assertEqual(androws.GAME_SIZES, ((1280, 720), (1366, 768), (1600, 900),
                                               (1920, 1080), (2560, 1440)))
 
     def test_is_supported_size(self):
         for size in androws.GAME_SIZES:
             self.assertTrue(androws.is_supported_size(*size))
         self.assertFalse(androws.is_supported_size(1024, 768))
+        # 1300*730 已经按需求去掉，不再算受支持的档位
+        self.assertFalse(androws.is_supported_size(1300, 730))
         self.assertFalse(androws.is_supported_size('x', 'y'))
 
     def test_format_size(self):
@@ -532,9 +600,9 @@ class TestGameSizes(unittest.TestCase):
     def test_filter_sizes_by_render_limit(self):
         sizes = androws.GAME_SIZES
         self.assertEqual(game_window.filter_sizes(sizes, (1920, 1080)),
-                         [(1280, 720), (1300, 730), (1366, 768), (1600, 900), (1920, 1080)])
-        self.assertEqual(game_window.filter_sizes(sizes, (1360, 762)), [(1280, 720), (1300, 730)])
-        self.assertEqual(game_window.filter_sizes(sizes, (1300, 730)), [(1280, 720), (1300, 730)])
+                         [(1280, 720), (1366, 768), (1600, 900), (1920, 1080)])
+        self.assertEqual(game_window.filter_sizes(sizes, (1360, 762)), [(1280, 720)])
+        self.assertEqual(game_window.filter_sizes(sizes, (1300, 730)), [(1280, 720)])
         self.assertEqual(game_window.filter_sizes(sizes, None), list(sizes))
         self.assertEqual(game_window.filter_sizes(sizes, (900, 600)), [])
 
@@ -582,6 +650,45 @@ class TestGameWindow(unittest.TestCase):
         import numpy as np
         self.assertIsNone(game_window.content_bbox(np.full((300, 400, 3), 255, np.uint8)))
         self.assertIsNone(game_window.content_bbox(None))
+
+
+class TestMysticParsing(unittest.TestCase):
+    """神秘商店的「免费刷新」判定：OCR 经常把「立即刷新」读错，不能因此误判成不免费。"""
+
+    def _task(self):
+        task = object.__new__(dnf_mystic.DnfMysticShopTask)
+        task.log_info = lambda msg: None
+        task.log_warning = lambda msg: None
+        task.log_debug = lambda msg: None
+        task.sleep = lambda seconds: None
+        return task
+
+    def test_refresh_is_free_reads_button_text(self):
+        task = self._task()
+        task._refresh_text = lambda: '1000免费立即刷新'
+        self.assertTrue(task.refresh_is_free())
+        task._refresh_text = lambda: '立服刷断'
+        self.assertFalse(task.refresh_is_free())
+        task._refresh_text = lambda: ''
+        self.assertIsNone(task.refresh_is_free())
+
+    def test_free_counter_skips_weekly_limit(self):
+        task = self._task()
+        task.ocr_roi = lambda roi, log=False: [
+            SimpleNamespace(name='每周45/50'),
+            SimpleNamespace(name='每日免费刷新 3/5'),
+        ]
+        self.assertEqual(task._free_counter(), 3)
+
+    def test_free_counter_unreadable_returns_none(self):
+        task = self._task()
+        task.ocr_roi = lambda roi, log=False: [SimpleNamespace(name='每日免费刷新')]
+        self.assertIsNone(task._free_counter())
+
+    def test_free_counter_zero_is_zero(self):
+        task = self._task()
+        task.ocr_roi = lambda roi, log=False: [SimpleNamespace(name='每日免费刷新 0/5')]
+        self.assertEqual(task._free_counter(), 0)
 
 
 if __name__ == '__main__':

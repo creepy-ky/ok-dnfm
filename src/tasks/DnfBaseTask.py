@@ -534,6 +534,11 @@ class DnfBaseTask(BaseTask):
                 return True
             # 标题没变：多半是「二级页返回一级页」（商城-特别关注 → 商城首页），再点一次就到了
             self.log_debug(f'「{title}」界面还在，再点一次返回')
+        # 两次都没关掉：通常是中间还压着一个确认弹窗挡住了返回箭头，补一次返回键
+        self.log_debug(f'「{title}」界面还在，按返回键兜底')
+        self.press_back()
+        if self.wait_for(lambda: self.current_panel_title() != title, timeout=1.5, interval=0.25):
+            return True
         return True
 
     def dismiss_result_popup(self):
