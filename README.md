@@ -207,7 +207,10 @@ $env:DNFM_DRY_RUN = "1"; & ".\.venv\Scripts\python.exe" tests\run_task.py batch
   逐屏找角色用 `scan_for_character()`（人数多时多滑几屏，最多 16 屏），切不到只记入「结果」不中断整批。
 - **进商城更稳**：切角色后先 `wait_town_ready(8)` 等城镇顶栏渲染完整，入口最多重试 6 轮，
   每轮顺手关掉挡住顶栏的签到/活动弹窗；点不到会回城等界面重渲染再试。进商城后还要等
-  `left_menu_ready()` 确认左侧页签栏画出来，再找「特别关注」（否则上滑只会把列表推走）。
+  `left_menu_ready()` 确认左侧页签栏画出来，再找「特别关注」（否则上滑只会把列表推走）；
+  页签栏有回弹动画，点之前用 `stable_match()` 要求连续两帧位置一致，点完再用
+  `is_special_follow()`（「总价格」/「累积积分」）确认，点错页签就退回商城首页重试，
+  绝不在别的页签点「购买」。
 - **窗口尺寸调整**：`src/dnf/game_window.py` 依次尝试 **pygetwindow → 两步 SetWindowPos →
   MoveWindow** 改 Androws 游戏窗口客户区（最大化/最小化先 restore），哪种先把客户区改成目标
   尺寸就算成功（±4px 校验，返回消息里写明用的哪种）。客户区 = 游戏画面 + 40px 工具栏

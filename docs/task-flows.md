@@ -44,6 +44,9 @@ ensure_game_ready()          # 等模拟器/游戏就绪，唤醒屏幕，确保
   方便事后对日志。
 - 「点完等界面出现」用 `wait_for(getter, timeout=..., interval=0.2)`，命中立刻返回；
   不要写死 `sleep(1.8)`。
+- 可滚动列表（商城页签栏等）有回弹动画，滑动后第一帧的坐标可能差一整行：点这种列表项前用
+  `stable_match(match, roi, tries=3, tolerance=0.02, settle=0.35)`，连续两次命中位置偏差在
+  画面 2% 以内才返回，避免点进隔壁页签。
 - 界面的关闭/出现判断都基于「当前帧」，同一帧内不要反复 `refresh_frame()`。
 
 ### 1.4 停止（F9 / 界面停止按钮）
@@ -279,7 +282,10 @@ ensure_game_ready()
  → ensure_mall_open()  最多 4 次: 已在商城→过; 活动弹窗→ESC; 不在城镇→回城; 点右上「商城」
  → open_special_follow(): 左侧 OCR「特别关注」，没有就上滑页签栏（最多 4 次；
    页签栏还没渲染出来时先等它渲染，不滑——滑了会把列表推走反而更找不到）
- → buy_or_done(): detect_buy_button() → 灰/可点判定 → 点购买后 wait_for(确认弹窗, 3s)
+      点开前用 stable_match() 要求连续两帧同一位置（页签栏有回弹动画，第一帧坐标可能差一整行，
+      直接点会点进隔壁「充值」）；点完用 is_special_follow() 确认，不是就 back_to_mall_home() 重试
+ → buy_or_done(): 先 is_special_follow() 二次确认（不在特别关注页绝不点购买）
+   → detect_buy_button() → 灰/可点判定 → 点购买后 wait_for(确认弹窗, 3s)
  → 成功 mark_done 并 info_set('结果')；失败 mark_skipped
 finally: finish()
 ```
@@ -291,6 +297,13 @@ finally: finish()
 - 顶栏被「每日签到/活动」弹窗挡住时，先用 `is_event_modal()` 判断并 `dismiss_event_modal()` 关掉；
 - `ensure_mall_open()` 在入口找不到且还有重试次数时，回城镇 `wait_town_ready(6)` 再试，
   让界面重新渲染；进商城后还会 `wait_for(left_menu_ready, 3s)` 等左侧页签栏画出来；
+- `stable_match(match, roi, tries=3, tolerance=0.02, settle=0.35)`：连续两次 OCR 命中位置偏差
+  在画面 2% 以内才算稳定，返回稳定的 Box（最多 3 次尝试，最后退回最后一次命中）；
+- `is_special_follow()` 用「特别关注」页独有的文字判断：底部结算条的「总价格」
+  （`(0.05, 0.78, 0.60, 0.22)`）或右上「累积积分」（`(0.45, 0.05, 0.55, 0.14)`；
+  不用「商品名称」——商城首页的搜索框也写着它）；
+- 点错页签时 `back_to_mall_home()` 点 `PANEL_BACK_XY` 退回商城首页；一步退到城镇就重新
+  `ensure_mall_open()`，否则等 `is_mall()` 恢复；
 - 活动弹窗用 `KEYCODE_ESCAPE` 关闭（display id 会用 `display_for_input()`）；
 - 「购买」灰色判定只有色度 < 30 且亮度 20–130：商店界面是亮色，灰色按钮几乎无饱和；
 - 「确认」按钮要求中心 x > 画宽 45%，避开左边「取消」；
@@ -450,6 +463,7 @@ $py = ".\.venv\Scripts\python.exe"
 | 停不下来 | 是否在某处裸 `sleep()` 而没有 `check_stop()` |
 | 商城入口找不到 | 切角色后城镇顶栏可能还没渲染；`tap_mall_entry()` 会重试 6 轮并关掉签到/活动弹窗，`ensure_mall_open()` 还会回城重试 |
 | 进商城后找不到「特别关注」 | 页签栏可能还没画出来（`left_menu_ready()`），任务会先等渲染再上滑 |
+| 点「特别关注」却进了「充值」/别的页签 | 页签栏回弹导致点在第一帧的旧坐标；`stable_match()` 会连续两帧确认位置；点错后 `back_to_mall_home()` 退回重试 |
 | 神秘商店「0 次刷新也算完成」/直接停 | 免费次数读不到时 `_free_counter(tries=2)` 会重读；一次没刷新也没购买会记 skipped 而不是完成 |
 | 显示设置调整失败 | 窗口是否最大化（会先 restore）；日志里会写明是 pygetwindow / SetWindowPos / MoveWindow 哪种生效 |
 | 显示设置报「需要管理员」 | Androws 是管理员进程，本程序也要用「以管理员身份重启」 |

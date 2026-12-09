@@ -411,6 +411,25 @@ class DnfBaseTask(BaseTask):
             return True
         return False
 
+    def stable_match(self, match, roi, tries=3, tolerance=0.02, settle=0.35):
+        """连续两次 OCR 命中同一位置才算稳定，返回那个 Box。
+
+        左侧页签栏这类可以滚动的列表有回弹动画：滑动后截到的坐标可能和松手后
+        真实位置差一整行，直接点会点到隔壁页签（实测点「特别关注」进了「充值」）。
+        """
+        previous = None
+        for _ in range(max(int(tries), 2)):
+            self.refresh_frame()
+            found = self.ocr_match(match, box=self.box_rel(roi))
+            width, height = self.frame_size()
+            if found is not None and previous is not None:
+                if (abs(found.y - previous.y) <= tolerance * height
+                        and abs(found.x - previous.x) <= tolerance * width):
+                    return found
+            previous = found
+            self.sleep(settle)
+        return previous
+
     def wait_town_ready(self, timeout=25.0):
         """等城镇界面**真正渲染完成**再开始干活。
 

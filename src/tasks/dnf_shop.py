@@ -28,6 +28,12 @@ MALL_TITLE_ROI = (0.0, 0.0, 0.28, 0.16)
 LEFT_MENU_ROI = (0.0, 0.04, 0.24, 0.96)
 #: 左侧页签栏里常见的页签名（用来判断页签栏是否已经渲染出来）
 MENU_HINTS = ('推荐', '特别关注', '道具', '装扮', '积分商城', '充值')
+#: 「特别关注」页独有的文字（用来确认点开的确实是这一页；避免用「商品名称」，
+#: 因为商城首页的搜索框也写着「输入商品名称」）
+SPECIAL_MARKERS = (
+    ('总价格', (0.05, 0.78, 0.60, 0.22)),
+    ('累积积分', (0.45, 0.05, 0.55, 0.14)),
+)
 #: 右下角「购买」按钮
 BUY_ROI = (0.62, 0.70, 0.38, 0.30)
 #: 「确认」弹窗按钮的两个候选搜索区
@@ -152,14 +158,37 @@ class DnfShopSpecialFollowTask(DnfBaseTask):
         texts = [(box.name or '') for box in boxes]
         return any(hint in text for hint in MENU_HINTS for text in texts)
 
-    def open_special_follow(self, max_swipes=4):
-        """在商城左侧页签里找到并点开「特别关注」。"""
-        for attempt in range(max_swipes + 1):
-            self.refresh_frame()
-            found = self.ocr_match('特别关注', box=self.box_rel(LEFT_MENU_ROI))
-            if found is not None:
-                self.click_found(found, '特别关注', after_sleep=1.5)
+    def is_special_follow(self):
+        """当前是不是「特别关注」页（表头/底部结算条是它独有的）。"""
+        for text, roi in SPECIAL_MARKERS:
+            if self.ocr_match(text, box=self.box_rel(roi)) is not None:
                 return True
+        return False
+
+    def back_to_mall_home(self):
+        """从误打开的页面（充值/其它页签）退回商城首页；退到城镇就重新进商城。"""
+        self.log_info('返回商城首页')
+        self.click_relative(*self.PANEL_BACK_XY, after_sleep=0.9)
+        if self.wait_for(self.is_town, timeout=1.5, interval=0.25):
+            # 一步退到城镇了（当前页没有二级页），重新进商城
+            return self.ensure_mall_open()
+        return self.wait_for(self.is_mall, timeout=2.0, interval=0.25)
+
+    def open_special_follow(self, max_swipes=4):
+        """在商城左侧页签里找到并点开「特别关注」。
+
+        页签栏可滚动且有回弹动画，坐标必须「连续两帧一致」才点；点完还要确认真的
+        进了特别关注页，否则退回商城首页重试（实测曾点到「充值」）。
+        """
+        for attempt in range(max_swipes + 1):
+            found = self.stable_match('特别关注', LEFT_MENU_ROI)
+            if found is not None:
+                self.click_found(found, '特别关注', after_sleep=1.0)
+                if self.wait_for(self.is_special_follow, timeout=2.5, interval=0.25):
+                    return True
+                self.log_warning('点开后不是「特别关注」页，退回商城首页重试')
+                self.back_to_mall_home()
+                continue
             if attempt < max_swipes:
                 # 页签栏还没画出来时别滑，先等它渲染（滑了会把列表推走，反而更找不到）
                 if not self.left_menu_ready():
@@ -195,6 +224,9 @@ class DnfShopSpecialFollowTask(DnfBaseTask):
 
     def buy_or_done(self):
         """特别关注主逻辑，返回 (成功, 原因)。"""
+        if not self.is_special_follow():
+            # 万一停在别的页签（如「充值」），绝不在这里点「购买」
+            return False, '当前不在「特别关注」页，没有点击任何购买按钮'
         gray, found = self.detect_buy_button()
         if found is None:
             return False, '找不到「购买」按钮'

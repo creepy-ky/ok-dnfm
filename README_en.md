@@ -180,7 +180,10 @@ Daily completion and the progress table live in `configs/dnf_state.json` and
 - **Robust mall entry**: after a character switch the town top bar may not be drawn yet, so the task
   waits `wait_town_ready(8)`, retries the entry up to 6 rounds (closing sign-in/event pop-ups that cover
   the bar) and falls back to returning to town and re-rendering. Inside the mall it waits for
-  `left_menu_ready()` before looking for "特别关注" (swiping early only pushes the list away).
+  `left_menu_ready()` before looking for "特别关注" (swiping early only pushes the list away). The tab
+  bar bounces after a swipe, so the click waits for `stable_match()` (same position on two consecutive
+  frames) and `is_special_follow()` ("总价格" / "累积积分") confirms the page afterwards; a wrong tab is
+  left via the back button and retried, and "Buy" is never clicked on another tab.
 - **Power-save / lock screen wake-up**: a sleeping Androws display yields either a nearly black frame
   (mean ~2.6) or a lock page with "省电模式 / 滑动关闭" hints (mean 12-15). `ensure_awake()` checks at
   the start of each step and each loop iteration, sends `KEYCODE_WAKEUP` and swipes right to unlock.
