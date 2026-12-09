@@ -102,3 +102,51 @@ msgstr "Check All"
 
 msgid "全部取消"
 msgstr "Uncheck All"
+
+msgid "任务结束返回城镇"
+msgstr "Back to town after task"
+
+msgid "任务结束后自动返回城镇界面"
+msgstr "Return to the town screen automatically when the task finishes"
+
+msgid "只做识别与导航，不点击购买/分解/领取等会改变游戏数据的按钮"
+msgstr "Recognise and navigate only; never press buy / dismantle / claim buttons that change game data"
+
+msgid "重置所有角色记录"
+msgstr "Reset all characters"
+
+msgid "重置当前角色记录"
+msgstr "Reset this character"
+
+msgid "全部重置"
+msgstr "Reset all"
+
+msgid "把所有角色今天的五项日常记录清空？下次运行会从第一个角色重新开始。"
+msgstr "Clear every daily record for today? The next run starts from the first character again."
+
+msgid "已重置所有角色的今日记录"
+msgstr "Cleared every character records for today"
+
+msgid "按任务项批量："
+msgstr "Bulk by task:"
+
+msgid "把 {name} 的五项日常记录清空？下次运行会重新开始。"
+msgstr "Clear the five daily records of {name}? The next run starts over."
+
+msgid "已重置 {name} 的今日记录"
+msgstr "Cleared the records of {name} for today"
+
+msgid "已把「{label}」对全部角色勾选"
+msgstr "Enabled {label} for every character"
+
+msgid "已把「{label}」对全部角色取消"
+msgstr "Disabled {label} for every character"
+
+msgid "演练模式"
+msgstr "Dry run"
+
+msgid "只影响所选任务项，其它项保持不动"
+msgstr "Only the chosen task changes; the other four stay as they are"
+
+msgid "游戏窗口尺寸"
+msgstr "Game window size"

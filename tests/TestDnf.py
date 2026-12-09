@@ -315,6 +315,7 @@ class TestDailyChoicesStorage(unittest.TestCase):
         self.assertEqual(['邮件'], daily_state.daily_labels_for(1))
 
     def test_migrates_legacy_batch_config(self):
+        # 旧配置文件里除了名单，还混着当时任务的英文配置键，迁移时应当只挑名单
         legacy = {'01.清浅酒洗涟漪': ['喊话'], '02.芙若芊芷茹芸': ['商城', '分解'],
                   'back to town after task': True, 'dry run': False}
         with open(os.path.join(self.tmp, 'configs', 'DnfBatchDailyTask.json'), 'w', encoding='utf-8') as file:
@@ -326,6 +327,51 @@ class TestDailyChoicesStorage(unittest.TestCase):
         daily_state.set_daily_labels(1, [])
         daily_state.reset_daily_choices()
         self.assertEqual(['商城', '喊话', '邮件', '神秘', '分解'], daily_state.daily_labels_for(1))
+
+    def test_disable_one_kind_for_all_characters(self):
+        daily_state.set_daily_labels(1, ['邮件'])
+        daily_state.set_label_for_all_characters('邮件', False)
+        roster = daily_state.load_roster()
+        for entry in roster:
+            self.assertNotIn('邮件', daily_state.daily_labels_for(entry['index']))
+
+    def test_enable_one_kind_for_all_characters(self):
+        daily_state.set_daily_labels(1, [])
+        daily_state.set_label_for_all_characters('分解', True)
+        roster = daily_state.load_roster()
+        for entry in roster:
+            self.assertIn('分解', daily_state.daily_labels_for(entry['index']))
+
+    def test_reset_all_characters_clears_progress(self):
+        daily_state.mark_done('shop', 1)
+        daily_state.mark_done('mail', 2)
+        daily_state.reset_all_characters()
+        self.assertFalse(any(daily_state.done_of(1)))
+        self.assertFalse(any(daily_state.done_of(2)))
+        self.assertEqual([False] * len(daily_state.KINDS), daily_state.done_of(1))
+
+
+class TestTaskConfigKeys(unittest.TestCase):
+    """任务配置键改成中文后，读配置必须走新键，旧英文键不再生效。"""
+
+    @staticmethod
+    def _task(**config):
+        from src.tasks.DnfBaseTask import DnfBaseTask
+
+        task = object.__new__(DnfBaseTask)
+        task.default_config = {'任务结束返回城镇': True, '演练模式': False}
+        task.config = dict(config)
+        return task
+
+    def test_dry_run_reads_chinese_key(self):
+        self.assertFalse(self._task().dry_run)
+        self.assertTrue(self._task(**{'演练模式': True}).dry_run)
+        # 老配置里的英文键不再被读取，避免同一个开关有两套键
+        self.assertFalse(self._task(**{'dry run': True}).dry_run)
+
+    def test_dry_run_env_switch(self):
+        with mock.patch.dict(os.environ, {'DNFM_DRY_RUN': '1'}):
+            self.assertTrue(self._task().dry_run)
 
 
 class TestResizeStrategies(unittest.TestCase):

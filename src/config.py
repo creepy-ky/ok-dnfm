@@ -34,7 +34,7 @@ install_log_noise()
 # 换一套界面风格（配色/MiSans 字体/字号阶梯），在 QApplication 建好之后才生效
 install_ui_style()
 
-version = "1.3.2"
+version = "1.4.0"
 # 上传时由 scripts/bump_version.py 与 pyproject.toml 同步，打包时 PyAppify 也可能覆盖
 
 gui_config = {
@@ -89,13 +89,13 @@ config = {
     'version': version,
     'my_app': ['src.globals', 'Globals'],
     'onetime_tasks': [
+        ["src.tasks.dnf_char", "DnfBatchDailyTask"],
         ["src.tasks.dnf_shop", "DnfShopSpecialFollowTask"],
         ["src.tasks.dnf_shout", "DnfWorldDailyShoutTask"],
         ["src.tasks.dnf_mail", "DnfMailClaimTask"],
         ["src.tasks.dnf_mystic", "DnfMysticShopTask"],
         ["src.tasks.dnf_dismantle", "DnfDismantleTask"],
         ["src.tasks.dnf_char", "DnfSwitchCharacterTask"],
-        ["src.tasks.dnf_char", "DnfBatchDailyTask"],
         ["ok", "DiagnosisTask"],
     ],
 }

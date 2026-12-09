@@ -266,6 +266,32 @@ def reset_character(index):
     save_state(state)
 
 
+def reset_all_characters():
+    """清空所有角色的今日记录（保留当前角色指针）。"""
+    state = load_state()
+    state['chars'] = {}
+    save_state(state)
+
+
+def set_label_for_all_characters(label_text, enabled):
+    """把某一项日常对所有角色统一勾上 / 取消（其余项不动）。"""
+    roster = load_roster()
+    choices = load_daily_choices()
+    all_labels = list(LABELS.values())
+    if label_text not in all_labels:
+        return
+    for entry in roster:
+        name = entry['name']
+        labels = list(choices.get(name, all_labels))
+        if enabled:
+            if label_text not in labels:
+                labels.append(label_text)
+        else:
+            labels = [item for item in labels if item != label_text]
+        choices[name] = [item for item in all_labels if item in labels]
+    save_daily_choices(choices)
+
+
 # ---------------------------------------------------------------------- 进度表
 def write_progress_markdown():
     """把今日进度写成 markdown 表格，返回写入的文件路径（没有名单时返回 None）。"""

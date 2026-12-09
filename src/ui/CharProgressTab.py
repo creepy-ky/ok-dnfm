@@ -24,11 +24,10 @@ from PySide6.QtWidgets import (
 
 from ok.core.icons import Icon
 from ok.ui.qt.kit import Button, Label, Pill, confirm, show_toast
-from ok.ui.qt.kit.cards import Card as KitCard
 from ok.ui.qt.kit.theme import set_style_property
-from ok.ui.qt.widget.CustomTab import CustomTab
 
 from src.dnf import daily_state
+from src.ui.style import layout
 from src.ui.style.widgets import (
     DetailRow,
     Divider,
@@ -37,6 +36,9 @@ from src.ui.style.widgets import (
     SegmentProgress,
     StatBlock,
     StepRow,
+    StyledTab,
+    bare_card,
+    card,
     chip,
 )
 
@@ -95,7 +97,7 @@ class CharacterList(QScrollArea):
         return QSize(140, 120)
 
 
-class CharProgressTab(CustomTab):
+class CharProgressTab(StyledTab):
     """按角色列出今日五项日常的完成状态。"""
 
     icon = Icon.PEOPLE
@@ -112,15 +114,13 @@ class CharProgressTab(CustomTab):
         self._detail_rows: dict[str, DetailRow] = {}
         self._selected_index = None
         self._syncing = False
-        # ok-bd2 的页面比库默认的更紧凑一点，块间距 24 -> 16
-        self.vBoxLayout.setSpacing(16)
 
         self.header = PageHeader(
             '角色进度',
             subtitle='点任意一行看该角色的五项明细；进度由「批量-角色日常」写入，跨天清零。',
         )
-        self.reset_button = self.header.add_button('重置今日记录', variant='subtle', size='small', icon='reset')
-        self.reset_button.clicked.connect(self._reset_selected)
+        self.reset_button = self.header.add_button('重置所有角色记录', variant='subtle', size='small', icon='reset')
+        self.reset_button.clicked.connect(self._reset_all)
         self.refresh_button = self.header.add_button('刷新', icon='refresh')
         self.refresh_button.clicked.connect(self.refresh)
         self.add_widget(self.header)
@@ -130,57 +130,51 @@ class CharProgressTab(CustomTab):
         self.refresh()
 
     # ------------------------------------------------------------- 界面搭法
-    def _card(self, look: str = 'default'):
-        card = KitCard(look=look)
-        layout = QVBoxLayout(card)
-        layout.setContentsMargins(20, 16, 20, 16)
-        layout.setSpacing(12)
-        return card, layout
 
     def _build_summary(self):
-        card, layout = self._card('hero')
+        summary_card, column = card('hero')
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(20)
+        row.setSpacing(layout.GAP_XL)
         self.summary_figure = StatBlock('0/0', '今日完成')
         row.addWidget(self.summary_figure, 0, Qt.AlignmentFlag.AlignTop)
 
         text = QVBoxLayout()
-        text.setContentsMargins(0, 2, 0, 0)
-        text.setSpacing(6)
+        text.setContentsMargins(0, layout.GAP_XS, 0, 0)
+        text.setSpacing(layout.GAP_XS)
         self.summary_title = Label('今日日常', 'subtitle')
         self.summary_desc = Label('', 'secondary', word_wrap=True)
         self.summary_progress = SegmentProgress(1, 0)
         text.addWidget(self.summary_title)
         text.addWidget(self.summary_desc)
-        text.addSpacing(2)
+        text.addSpacing(layout.GAP_XS)
         text.addWidget(self.summary_progress)
         row.addLayout(text, 1)
 
         self.open_button = Button('打开进度表', variant='primary', icon='folder')
         self.open_button.clicked.connect(self.open_progress_file)
         row.addWidget(self.open_button, 0, Qt.AlignmentFlag.AlignTop)
-        layout.addLayout(row)
-        return card
+        column.addLayout(row)
+        return summary_card
 
     def _build_columns(self):
         columns = QHBoxLayout()
         columns.setContentsMargins(0, 0, 0, 0)
-        columns.setSpacing(16)
+        columns.setSpacing(layout.GAP_LG)
         columns.addWidget(self._build_list_card(), 1)
         columns.addWidget(self._build_detail_card(), 1)
         return columns
 
     def _build_list_card(self):
-        card, layout = self._card()
+        list_card, column = card()
         head = QHBoxLayout()
         head.setContentsMargins(0, 0, 0, 0)
-        head.setSpacing(8)
+        head.setSpacing(layout.GAP_SM)
         head.addWidget(Label('角色名单', 'subtitle'))
         self.list_meta = Label('', 'caption')
         head.addWidget(self.list_meta)
         head.addStretch(1)
-        layout.addLayout(head)
+        column.addLayout(head)
 
         self.list_area = CharacterList()
         self.list_area.setFrameShape(QFrame.Shape.NoFrame)
@@ -192,24 +186,27 @@ class CharProgressTab(CustomTab):
         self.list_body = QWidget()
         self.list_layout = QVBoxLayout(self.list_body)
         self.list_layout.setContentsMargins(0, 0, 0, 0)
-        self.list_layout.setSpacing(2)
+        self.list_layout.setSpacing(0)
         self.list_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.list_area.setWidget(self.list_body)
         # 滚动区自己不画底色，卡片的面色直接透出来（深色主题下这一点尤其明显）
         for widget in (self.list_area, self.list_area.viewport(), self.list_body):
             widget.setAutoFillBackground(False)
-        layout.addWidget(self.list_area, 1)
-        return card
+        column.addWidget(self.list_area, 1)
+        return list_card
 
     def _build_detail_card(self):
-        card, layout = self._card()
+        # 卡片左右不留白：标题行和明细行各自带 20，分隔线才能横跨整行
+        detail_card = bare_card()
+        column = QVBoxLayout(detail_card)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
         head = QHBoxLayout()
-        head.setContentsMargins(0, 0, 0, 0)
-        head.setSpacing(12)
-        head.addWidget(IconBadge('users', 30), 0, Qt.AlignmentFlag.AlignTop)
+        head.setSpacing(layout.GAP_MD)
+        head.addWidget(IconBadge('users'), 0, Qt.AlignmentFlag.AlignTop)
         text = QVBoxLayout()
         text.setContentsMargins(0, 0, 0, 0)
-        text.setSpacing(2)
+        text.setSpacing(layout.GAP_XS)
         self.detail_name = Label('—', 'subtitle')
         self.detail_meta = Label('', 'caption')
         text.addWidget(self.detail_name)
@@ -217,17 +214,36 @@ class CharProgressTab(CustomTab):
         head.addLayout(text, 1)
         self.detail_pill = Pill('未开始')
         head.addWidget(self.detail_pill, 0, Qt.AlignmentFlag.AlignTop)
-        layout.addLayout(head)
-        layout.addWidget(Divider())
+        self.detail_reset_button = Button('重置当前角色记录', icon='reset', variant='subtle', size='small')
+        self.detail_reset_button.setEnabled(False)
+        self.detail_reset_button.clicked.connect(self._reset_selected)
+        head.addWidget(self.detail_reset_button, 0, Qt.AlignmentFlag.AlignTop)
+        head_box = QVBoxLayout()
+        # 标题行下面留 12，再压分隔线，否则线会贴着「今日 x/y」那行
+        head_box.setContentsMargins(*layout.CARD_HEAD_MARGINS[:3], layout.GAP_MD)
+        head_box.setSpacing(layout.GAP_SM)
+        head_box.addLayout(head)
+        column.addLayout(head_box)
+        column.addWidget(Divider())
 
-        for kind in daily_state.KINDS:
+        # 五行明细贴在一起排（行底各有一条细线），中间不再留卡片行距
+        rows = QVBoxLayout()
+        rows.setContentsMargins(0, 0, 0, 0)
+        rows.setSpacing(0)
+        for position, kind in enumerate(daily_state.KINDS):
+            if position:
+                # 跟「角色设置」一样用 1px 分隔线，而不是给每行加下边框（最后一行就不会多一条）
+                rows.addWidget(Divider())
             status = chip(STATE_TEXT['idle'], 'idle')
             row = DetailRow(daily_state.LABELS[kind], STATE_TEXT['idle'], status)
             self._detail_chips[kind] = status
             self._detail_rows[kind] = row
-            layout.addWidget(row)
+            rows.addWidget(row)
+        column.addLayout(rows)
+        # 卡片跟着右栏一起被拉高，剩下的高度留在最后，别让标题行被撑开
+        column.addStretch(1)
 
-        return card
+        return detail_card
 
     # ------------------------------------------------------------------ 数据
     def refresh(self):
@@ -315,6 +331,9 @@ class CharProgressTab(CustomTab):
         if target is None and self._rows:
             target = self._rows[0]
         self._selected_index = target['index'] if target else None
+        if hasattr(self, 'detail_reset_button'):
+            # 没有角色可重置时按钮变灰，避免点了没反应
+            self.detail_reset_button.setEnabled(self._selected_index is not None)
         for row_index, step in self._rows_by_index.items():
             step.set_selected(row_index == self._selected_index)
         if self._selected_index is not None:
@@ -342,7 +361,9 @@ class CharProgressTab(CustomTab):
             set_style_property(status, 'state', state)
             row = self._detail_rows.get(kind)
             if row is not None:
-                row.set_description(_describe(state, reason))
+                text = _describe(state, reason)
+                # 说明跟右边的状态标签一样就没必要再写一遍（「还没跑 / 还没跑」）
+                row.set_description('' if text == status.text() else text)
 
     def _reveal_index(self, index):
         widget = self._rows_by_index.get(index)
@@ -362,14 +383,23 @@ class CharProgressTab(CustomTab):
         top = widget.mapTo(viewport, QPoint(0, 0)).y()
         if 0 <= top and top + widget.height() <= viewport.height():
             return
-        self.list_area.verticalScrollBar().setValue(max(0, widget.y() - 6))
+        self.list_area.verticalScrollBar().setValue(max(0, widget.y() - layout.GAP_XS))
 
     # ------------------------------------------------------------------ 交互
+    def _reset_all(self):
+        if not confirm(self, '重置所有角色记录',
+                       '把所有角色今天的五项日常记录清空？下次运行会从第一个角色重新开始。',
+                       ok_text='全部重置', danger=True):
+            return
+        daily_state.reset_all_characters()
+        self.refresh()
+        show_toast(self, '已重置所有角色的今日记录', tone='success')
+
     def _reset_selected(self):
         if self._selected_index is None:
             return
         name = daily_state.roster_name(int(self._selected_index))
-        if not confirm(self, '重置今日记录', f'把 {name} 的五项日常记录清空？下次运行会重新开始。', ok_text='重置', danger=True):
+        if not confirm(self, '重置当前角色记录', f'把 {name} 的五项日常记录清空？下次运行会重新开始。', ok_text='重置', danger=True):
             return
         daily_state.reset_character(int(self._selected_index))
         self.refresh()

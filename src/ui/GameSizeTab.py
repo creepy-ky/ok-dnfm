@@ -16,14 +16,13 @@ import os
 import sys
 
 from PySide6.QtCore import QThread, Signal
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QVBoxLayout
+from PySide6.QtWidgets import QComboBox, QHBoxLayout
 
 from ok.core.icons import Icon
 from ok.ui.qt.kit import Button, Label, show_toast
-from ok.ui.qt.kit.cards import Card as KitCard
-from ok.ui.qt.widget.CustomTab import CustomTab
 from src.dnf import androws, game_window
-from src.ui.style.widgets import InfoBanner, PageHeader
+from src.ui.style import layout
+from src.ui.style.widgets import InfoBanner, PageHeader, StyledTab, card, card_title
 
 
 class _ResizeWorker(QThread):
@@ -48,7 +47,7 @@ class _ResizeWorker(QThread):
         self.finished_with.emit(bool(ok_result), message)
 
 
-class GameSizeTab(CustomTab):
+class GameSizeTab(StyledTab):
     """一键把 Androws 游戏窗口调成常见分辨率。"""
 
     icon = Icon.GAME
@@ -60,7 +59,6 @@ class GameSizeTab(CustomTab):
     def __init__(self):
         super().__init__()
         self.worker = None
-        self.vBoxLayout.setSpacing(16)
 
         self.header = PageHeader('显示设置',
                                  subtitle='只调整 Androws 游戏窗口，游戏内渲染分辨率不变。')
@@ -68,15 +66,16 @@ class GameSizeTab(CustomTab):
         self.refresh_button.clicked.connect(self.refresh_current)
         self.add_widget(self.header)
 
-        card, layout = self._card()
+        size_card, column = card()
+        column.addWidget(card_title('游戏窗口尺寸'))
         self.current_label = Label('当前窗口：读取中…', 'secondary')
-        layout.addWidget(self.current_label)
+        column.addWidget(self.current_label)
 
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(10)
+        row.setSpacing(layout.GAP_MD)
         self.size_box = QComboBox()
-        self.size_box.setFixedWidth(150)
+        self.size_box.setMinimumWidth(layout.COMBO_MIN_WIDTH)
         row.addWidget(self.size_box)
 
         self.apply_button = Button('应用', variant='primary', size='small')
@@ -91,33 +90,21 @@ class GameSizeTab(CustomTab):
         self.fit_button.clicked.connect(self._on_fit)
         row.addWidget(self.fit_button)
         row.addStretch(1)
-        layout.addLayout(row)
+        column.addLayout(row)
 
-        self.status_label = Label('', 'secondary', word_wrap=True)
-        layout.addWidget(self.status_label)
-        self.add_widget(card)
+        self.status_label = Label('', 'caption', word_wrap=True)
+        self.status_label.setVisible(False)
+        column.addWidget(self.status_label)
+        self.add_widget(size_card)
 
-        self.add_widget(InfoBanner(
-            '只调整 Androws 游戏窗口，游戏内渲染分辨率不变。'
-            '窗口能显示的最大画面取决于游戏渲染分辨率，所以下拉里只列出不超过它的档位。',
+        banner = InfoBanner(
+            '下拉只列出不超过游戏渲染分辨率的档位。Androws 是管理员进程：'
+            '若提示需要权限，点「以管理员身份重启」，或关闭本程序后右键 → 以管理员身份运行。',
             tone='accent',
-            icon_name='info'))
-
-        self.add_widget(InfoBanner(
-            'Androws 是管理员进程：若提示需要权限，请点「以管理员身份重启」，'
-            '或关闭本程序后用「右键 → 以管理员身份运行」重新打开。',
-            tone='accent',
-            icon_name='info'))
+            icon_name='info')
+        self.add_widget(banner)
         self.vBoxLayout.addStretch(1)
         self.refresh_current()
-
-    # ------------------------------------------------------------------ 界面
-    def _card(self, look: str = 'default'):
-        card = KitCard(look=look)
-        layout = QVBoxLayout(card)
-        layout.setContentsMargins(20, 16, 20, 16)
-        layout.setSpacing(12)
-        return card, layout
 
     # ------------------------------------------------------------------ 交互
     def _set_busy(self, busy, message=''):
@@ -127,6 +114,7 @@ class GameSizeTab(CustomTab):
         self.fit_button.setEnabled(not busy)
         if message:
             self.status_label.setText(message)
+            self.status_label.setVisible(True)
 
     def _on_apply(self):
         size = self.size_box.currentData()
@@ -153,6 +141,7 @@ class GameSizeTab(CustomTab):
     def _on_elevate(self):
         if not relaunch_as_admin():
             self.status_label.setText('以管理员身份重启失败，请手动右键程序 → 以管理员身份运行')
+            self.status_label.setVisible(True)
 
     # ------------------------------------------------------------------ 展示
     def _frame_size(self):
@@ -184,6 +173,7 @@ class GameSizeTab(CustomTab):
             self._select_nearest(view)
         if not keep_status:
             self.status_label.setText('')
+            self.status_label.setVisible(False)
 
     def _reload_sizes(self, limit=None):
         """按「渲染分辨率 + 实测能铺满的最大画面」重建下拉档位。"""

@@ -10,11 +10,70 @@ from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from ok.ui.qt.kit.buttons import Button
+from ok.ui.qt.kit.cards import Card as KitCard
 from ok.ui.qt.kit.icons import icon as kit_icon
 from ok.ui.qt.kit.labels import Label
 from ok.ui.qt.kit.theme import set_style_property, theme
+from ok.ui.qt.widget.CustomTab import CustomTab
+
+from src.ui.style.layout import (
+    BADGE_SIZE,
+    BANNER_GAP,
+    BANNER_ICON_SIZE,
+    BANNER_MARGINS,
+    CARD_GAP,
+    CARD_MARGINS,
+    GAP_MD,
+    GAP_SM,
+    GAP_XS,
+    HEADER_ACTION_GAP,
+    HEADER_GAP,
+    HEADER_ROW_GAP,
+    ICON_BADGE_SIZE,
+    PAGE_GAP,
+    ROW_CLICK_MARGINS,
+    ROW_GAP,
+    LIST_ROW_MARGINS,
+    ROW_MARGINS,
+    ROW_MIN_HEIGHT,
+    SEGMENT_GAP,
+    SEGMENT_HEIGHT,
+)
 
 CHIP_STATES = ('done', 'fail', 'idle', 'live')
+
+
+class StyledTab(CustomTab):
+    """页面基类：块间距按 :data:`PAGE_GAP`，省得每个页面各写一遍。
+
+    ``PAGE_GAP`` 直接引用 kit 的 ``PAGE_SPACING``，自定义页面和库自带的
+    任务/日志/设置页面切来切去时块间距一致。
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.vBoxLayout.setSpacing(PAGE_GAP)
+
+
+def card(look: str = 'default'):
+    """标准卡片：返回 ``(卡片, 竖向布局)``，内边距与行距统一。
+
+    卡片里的排法都是「标题行 / 内容行 / 明细行」，内边距各处自己写很容易一个
+    20,16 一个 20,14；这里统一走 :data:`CARD_MARGINS` 与
+    :data:`CARD_GAP`。
+    """
+
+    holder = KitCard(look=look)
+    column = QVBoxLayout(holder)
+    column.setContentsMargins(*CARD_MARGINS)
+    column.setSpacing(CARD_GAP)
+    return holder, column
+
+
+def bare_card(look: str = 'default') -> KitCard:
+    """只要卡片本体、布局自己装：列表卡这种「外层零边距 + 标题行 + 滚动区」的排法用。"""
+
+    return KitCard(look=look)
 
 
 class Divider(QFrame):
@@ -33,11 +92,11 @@ class PageHeader(QWidget):
         super().__init__(parent)
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(6)
+        column.setSpacing(HEADER_GAP)
 
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(10)
+        row.setSpacing(HEADER_ROW_GAP)
         self.title_label = Label(title, 'display', self)
         self.meta_label = Label(meta, 'caption', self)
         self.meta_label.setVisible(bool(meta))
@@ -46,7 +105,7 @@ class PageHeader(QWidget):
         row.addStretch(1)
         self.actions = QHBoxLayout()
         self.actions.setContentsMargins(0, 0, 0, 0)
-        self.actions.setSpacing(8)
+        self.actions.setSpacing(HEADER_ACTION_GAP)
         row.addLayout(self.actions)
         column.addLayout(row)
 
@@ -81,7 +140,7 @@ class StatBlock(QWidget):
         super().__init__(parent)
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(2)
+        column.setSpacing(GAP_XS)
         self.value_label = QLabel(value, self)
         self.value_label.setProperty('role', 'figure')
         self.caption_label = QLabel(caption, self)
@@ -102,8 +161,8 @@ class SegmentProgress(QWidget):
     ok-bd2 的首页摘要就是这么画的，比一条通长的 QProgressBar 更容易看出还剩几项。
     """
 
-    HEIGHT = 6
-    GAP = 4
+    HEIGHT = SEGMENT_HEIGHT
+    GAP = SEGMENT_GAP
 
     def __init__(self, total: int = 1, done: int = 0, failed: int = 0, parent=None):
         super().__init__(parent)
@@ -156,10 +215,10 @@ class InfoBanner(QFrame):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(14, 10, 14, 10)
-        layout.setSpacing(10)
+        layout.setContentsMargins(*BANNER_MARGINS)
+        layout.setSpacing(BANNER_GAP)
         self.icon_label = QLabel(self)
-        self.icon_label.setFixedSize(16, 16)
+        self.icon_label.setFixedSize(BANNER_ICON_SIZE, BANNER_ICON_SIZE)
         self._icon_name = icon_name
         self._refresh_icon()
         layout.addWidget(self.icon_label, 0, Qt.AlignmentFlag.AlignTop)
@@ -167,7 +226,7 @@ class InfoBanner(QFrame):
         layout.addWidget(self.text_label, 1)
         self.actions = QHBoxLayout()
         self.actions.setContentsMargins(0, 0, 0, 0)
-        self.actions.setSpacing(8)
+        self.actions.setSpacing(GAP_SM)
         layout.addLayout(self.actions)
         theme.changed.connect(self._refresh_icon)
 
@@ -190,7 +249,7 @@ class InfoBanner(QFrame):
 class IconBadge(QLabel):
     """圆角方形图标徽章（浅主色底 + 主色图标），ok-bd2 详情卡左上角那个。"""
 
-    def __init__(self, icon_name: str, size: int = 30, token: str = 'accent', parent=None):
+    def __init__(self, icon_name: str, size: int = ICON_BADGE_SIZE, token: str = 'accent', parent=None):
         super().__init__(parent)
         self.setObjectName('iconBadge')
         self.setFixedSize(size, size)
@@ -201,7 +260,7 @@ class IconBadge(QLabel):
         theme.changed.connect(self._refresh)
 
     def _refresh(self) -> None:
-        side = max(12, self.width() - 12)
+        side = max(GAP_MD, self.width() - GAP_MD)
         self.setPixmap(kit_icon(self._icon_name, self._token).pixmap(QSize(side, side), self.devicePixelRatioF()))
 
 
@@ -226,17 +285,17 @@ class StepRow(QFrame):
         self.setObjectName('stepRow')
         self.setProperty('selected', False)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setMinimumHeight(54)
+        self.setMinimumHeight(ROW_MIN_HEIGHT)
         self._clickable = clickable
         if clickable:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 8, 12, 8)
-        layout.setSpacing(12)
+        layout.setContentsMargins(*ROW_CLICK_MARGINS)
+        layout.setSpacing(ROW_GAP)
         self.badge_label = QLabel(badge, self)
         self.badge_label.setObjectName('stepBadge')
-        self.badge_label.setFixedSize(26, 26)
+        self.badge_label.setFixedSize(BADGE_SIZE, BADGE_SIZE)
         self.badge_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.badge_label.setProperty('current', False)
         self.badge_label.setProperty('failed', False)
@@ -244,7 +303,7 @@ class StepRow(QFrame):
 
         text = QVBoxLayout()
         text.setContentsMargins(0, 0, 0, 0)
-        text.setSpacing(2)
+        text.setSpacing(GAP_XS)
         self.title_label = Label(title, 'strong', self)
         self.subtitle_label = Label(subtitle, 'caption', self)
         self.subtitle_label.setVisible(bool(subtitle))
@@ -255,11 +314,11 @@ class StepRow(QFrame):
 
         self.chips = QHBoxLayout()
         self.chips.setContentsMargins(0, 0, 0, 0)
-        self.chips.setSpacing(6)
+        self.chips.setSpacing(GAP_SM)
         layout.addLayout(self.chips)
         self.trailing = QHBoxLayout()
         self.trailing.setContentsMargins(0, 0, 0, 0)
-        self.trailing.setSpacing(8)
+        self.trailing.setSpacing(GAP_SM)
         layout.addLayout(self.trailing)
 
     # ---------------------------------------------------------------- 内容
@@ -306,7 +365,7 @@ def card_title(text: str, meta: str = '', right: QWidget = None, parent=None) ->
     holder = QWidget(parent)
     layout = QHBoxLayout(holder)
     layout.setContentsMargins(0, 0, 0, 0)
-    layout.setSpacing(8)
+    layout.setSpacing(GAP_SM)
     layout.addWidget(Label(text, 'subtitle', holder))
     if meta:
         layout.addWidget(Label(meta, 'caption', holder))
@@ -327,12 +386,12 @@ class DetailRow(QFrame):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 9, 0, 10)
-        layout.setSpacing(12)
+        layout.setContentsMargins(*LIST_ROW_MARGINS)
+        layout.setSpacing(ROW_GAP)
 
         column = QVBoxLayout()
         column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(3)
+        column.setSpacing(GAP_XS)
         self.title_label = Label(title, 'strong', self)
         self.description_label = Label(description, 'secondary', self, word_wrap=True)
         self.description_label.setVisible(bool(description))

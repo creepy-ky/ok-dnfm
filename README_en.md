@@ -79,18 +79,21 @@ $env:DNFM_DRY_RUN = "1"               # dry run: never clicks buy / dismantle / 
 
 The GUI sidebar has three custom pages under Game:
 
-- **Character Progress**: today's dailies as a dashboard - header (date, Reset today, Refresh), a big
-  number card ("still N to go" + segmented progress), the per-character list on the left (round index,
-  done count, auto-scrolled to the current character) and the selected character's five items on the
-  right (reason + status). Data comes from `configs/dnf_state.json` (cleared automatically on a new day);
-  "Reset today" clears one character after confirmation; "Open Progress File" opens `configs/char_progress.md`.
+- **Character Progress**: today's dailies as a dashboard - header (date, Reset all characters, Refresh),
+  a big number card ("still N to go" + segmented progress), the per-character list on the left (round
+  index, done count, auto-scrolled to the current character) and the selected character's five items on
+  the right (reason + status + Reset this character). Data comes from `configs/dnf_state.json` (cleared
+  automatically on a new day); "Reset all characters" clears every record after confirmation and the
+  detail card can clear just the selected one; "Open Progress File" opens `configs/char_progress.md`.
 - **Character Settings**: five checkboxes per character; a click is saved immediately to
-  `configs/character_daily.json` (keyed by nickname). "Select all / Clear all / Refresh" act on every
-  character. Unchecking all five skips that character.
+  `configs/character_daily.json` (keyed by nickname). "Bulk by task" picks one daily and "Check all /
+  Uncheck all" touches only that one (the other four stay as they are); the header's "Select all /
+  Clear all / Refresh" act on every character. Unchecking all five skips that character.
 - **Display Settings**: resize the Androws game window to a common 16:9 size (1280x720 / 1366x768 /
   1600x900 / 1920x1080 / 2560x1440; the list only shows sizes that fit both the in-game render
   resolution and the largest canvas measured to fill the window), or "Fit to content" to shrink the window
-  to the measured game picture. Only the window size changes, never the in-game render resolution.
+  to the measured game picture (a minimised or fully covered window tells you to bring it to the front
+  first). Only the window size changes, never the in-game render resolution.
   Androws runs as administrator, so this program must too - the page has a "Restart as administrator"
   button (needs `pywin32`, installed with ok-script).
 
@@ -98,6 +101,19 @@ The UI uses an ok-bd2 styled palette: `src/ui/style/` holds the colour tokens (b
 overridden), QSS, the MiSans font (`assets/fonts/`, shipped in the repo) and common widgets;
 `src/config.py` calls `install_ui_style()` once the Qt application exists, with the ok-bd2 blue
 (`#0F6CBD`) pinned as accent.
+
+Custom pages (Character Progress, Character Settings, Display Settings) share one spacing scale with the
+library pages, so switching tabs no longer jumps between tight and loose:
+
+- spacing only comes from `src/ui/style/layout.py` and is always a multiple of 4: page gap `PAGE_GAP`
+  reuses the library's `PAGE_SPACING` (24), card padding `CARD_MARGINS` (20/16), row padding
+  `LIST_ROW_MARGINS` (20/9) and control gaps `GAP_SM` / `GAP_MD`; pages no longer hard-code numbers.
+- font sizes only come from the `role` ladder in `src/ui/style/qss.py` (`display` 20/700 page title,
+  `subtitle` 15/600 card title, `strong` 13/600, `body` / `secondary` 13/12.5 body, `caption` 12 caption);
+  widgets never call `setFont`.
+- rows with hairlines (progress details, character settings) follow the library's `SettingRow`: the card
+  keeps no horizontal padding and the row supplies 20 px, so dividers span the full width and the
+  scrollbar sits on the card edge.
 
 Each task also has a dry-run setting on its task page: when enabled it only recognises and navigates,
 and never clicks Buy / Dismantle / Claim / Send.
@@ -198,9 +214,13 @@ Daily completion and the progress table live in `configs/dnf_state.json` and
   MoveWindow** on the Androws game window's client area (restoring a maximised/minimised window first);
   whichever brings the client area to the target first (±4 px check) wins, and the result message names
   the strategy. Client area = game picture + 40 px toolbar (`GAME_TOOLBAR_HEIGHT`). The size list is
-  limited by the in-game render resolution and the largest canvas measured in `configs/game_window.json`;
-  "Fit to content" strips the empty margins (row/column grey std) and shrinks the window. Androws runs as
-  administrator, so this program needs to as well (UIPI error 5 -> `ELEVATION_HINT`).
+  limited by the in-game render resolution and the largest canvas measured in `configs/game_window.json`.
+  Frames are captured with `PrintWindow(PW_RENDERFULLCONTENT)` (a DWM-composited window returns a black
+  bitmap otherwise), falling back to `PW_CLIENTONLY` and then to a screen `BitBlt` (`CAPTUREBLT` is
+  `0x40000000`); "Fit to content" skips the toolbar, strips the empty margins (row/column grey std) and
+  derives the width from the height at 16:9 so black bars and window borders cannot shrink it step by
+  step. Androws runs as administrator, so this program needs to as well (UIPI error 5 ->
+  `ELEVATION_HINT`).
 - **UI style**: `src/ui/style/` ships an ok-bd2 palette (light and dark tokens), QSS, the MiSans font
   (`assets/fonts/`) and common widgets; `install_ui_style()` runs once the QApplication exists.
 

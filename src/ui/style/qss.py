@@ -60,7 +60,6 @@ QLabel#iconBadge { background: $accent_soft; border-radius: 9px; }
 QFrame#detailRow {
     background: transparent;
     border: none;
-    border-bottom: 1px solid $line;
 }
 QFrame#detailRow QLabel { background: transparent; }
 QFrame#divider { background: $separator; max-height: 1px; border: 0; }

@@ -78,7 +78,7 @@ python -m pip install --index-url https://pypi.org/simple/ --no-deps --upgrade -
 > `ModuleNotFoundError: No module named 'ok'`。要么用上面的完整路径，要么先
 > `.\.venv\Scripts\Activate.ps1` 激活虚拟环境。
 
-界面里点选任务即可运行；任务的「dry run」配置开启后只做识别与导航，
+界面里点选任务即可运行；任务的「演练模式」配置开启后只做识别与导航，
 不会点「购买 / 分解 / 领取 / 发送」这类会改变游戏数据的按钮。
 
 日志页只保留任务相关日志（框架噪音已过滤，单行超长会截断）；想看 ok-script 的完整日志，
@@ -86,20 +86,34 @@ python -m pip install --index-url https://pypi.org/simple/ --no-deps --upgrade -
 
 左侧栏「游戏」分组下有几个自定义页面：
 
-- **角色进度**：今天的日常进度看板——页头（日期 + 重置今日记录 + 刷新）、大号数字摘要卡
+- **角色进度**：今天的日常进度看板——页头（日期 + 重置所有角色记录 + 刷新）、大号数字摘要卡
   （还剩几项 + 分段进度）、左边角色名单（圆形序号 + 完成数，默认滚到当前角色）、右边选中角色的
-  五项明细（标题 + 原因 + 状态标签）。数据来自 `configs/dnf_state.json`（跨天自动清零）；
-  「重置今日记录」按角色清空（带确认），点「打开进度表」可直接打开 `configs/char_progress.md`。
+  五项明细（标题 + 原因 + 状态标签 + 重置当前角色记录）。数据来自 `configs/dnf_state.json`
+  （跨天自动清零）；「重置所有角色记录」清空全部角色（带确认），选中角色时也可以只清这一个，
+  点「打开进度表」可直接打开 `configs/char_progress.md`。
 - **角色设置**：给每个角色勾选要跑哪几项日常，点一下即保存到 `configs/character_daily.json`
-  （按昵称保存）；「全部勾选 / 全部取消 / 刷新」批量操作，五项全不勾 = 跳过这个角色。
+  （按昵称保存）；顶部「按任务项批量」选一项后「全部勾选 / 全部取消」只动这一项（其它项保持
+  不动），页头还有「全部勾选 / 全部取消 / 刷新」，五项全不勾 = 跳过这个角色。
 - **显示设置**：把 Androws 游戏窗口调成常见 16:9 分辨率（1280x720 / 1366x768 / 1600x900 /
   1920x1080 / 2560x1440，下拉只列不超过「渲染分辨率」和「实测能铺满的最大画面」的档位），
-  或点「贴合画面」按实测画面自动缩窗口。只改窗口大小，不改游戏内渲染分辨率；Androws 是管理员进程，
+  或点「贴合画面」按实测画面自动缩窗口（窗口最小化或被完全遮住时会提示先放到前台）。
+  只改窗口大小，不改游戏内渲染分辨率；Androws 是管理员进程，
   本程序也要以管理员身份运行，界面里有「以管理员身份重启」按钮（需要 `pywin32`，随 ok-script 一起装）。
 
 界面整体换了一套 ok-bd2 风格的配色：`src/ui/style/` 里是配色 token（浅色/深色两套都覆盖）、QSS、
 MiSans 字体（`assets/fonts/`，随仓库分发）和常用组件；`src/config.py` 在 Qt 应用建好后调用
 `install_ui_style()` 装上，主色固定为 ok-bd2 的蓝（`#0F6CBD`）。
+
+自定义页面（角色进度、角色设置、显示设置）和库自带的页面（任务、日志、设置、通知、诊断）用同一套刻度，
+所以切页时不会一会儿紧一会儿松：
+
+- 间距只从 `src/ui/style/layout.py` 取，全部是 4 的倍数——页面块间距 `PAGE_GAP` 直接引用库的
+  `PAGE_SPACING`（24），卡片内边距 `CARD_MARGINS`（20/16）、行内边距 `LIST_ROW_MARGINS`（20/9）、
+  控件间距 `GAP_SM`/`GAP_MD` 等；页面里不再出现裸数字。
+- 字号只由 `src/ui/style/qss.py` 的角色阶梯给（`display` 20/700 页面标题、`subtitle` 15/600 卡片标题、
+  `strong` 13/600、`body`/`secondary` 13/12.5 正文、`caption` 12 说明），widget 里不写 `setFont`。
+- 带横线的列表（角色进度明细、角色设置名单）跟库的 `SettingRow` 一样画：卡片左右不留白、行自己带
+  20px 内边距，分隔线因此横跨整行、滚动条贴着卡片边缘。
 
 ### 命令行单任务
 
@@ -215,8 +229,10 @@ $env:DNFM_DRY_RUN = "1"; & ".\.venv\Scripts\python.exe" tests\run_task.py batch
   MoveWindow** 改 Androws 游戏窗口客户区（最大化/最小化先 restore），哪种先把客户区改成目标
   尺寸就算成功（±4px 校验，返回消息里写明用的哪种）。客户区 = 游戏画面 + 40px 工具栏
   （`GAME_TOOLBAR_HEIGHT`）；下拉档位受「渲染分辨率」和 `configs/game_window.json` 里实测能
-  铺满的最大画面限制；「贴合画面」用每行/每列灰度标准差切掉留白再缩窗口。Androws 是管理员
-  进程，本程序需要以管理员身份运行才能改它的窗口。
+  铺满的最大画面限制；抓画面用 `PrintWindow(PW_RENDERFULLCONTENT)`（DWM 合成窗口用它才不回
+  黑图），失败退 `PW_CLIENTONLY`、再退屏幕拷贝（`CAPTUREBLT` 用 `0x40000000` 常量）；
+  「贴合画面」跳过顶部工具栏、用灰度标准差切掉留白，并按 16:9 由高度推宽度（避免黑边/边框
+  让宽度越量越窄）。Androws 是管理员进程，本程序需要以管理员身份运行才能改它的窗口。
 - **界面风格**：`src/ui/style/` 一套 ok-bd2 配色（浅/深两套 token / QSS / MiSans 字体 /
   常用组件），`install_ui_style()` 在 QApplication 建好后调用；字体在 `assets/fonts/`，随仓库分发。
 - **搜索区域必须显式传入**：ok-script 的 `find_one(name)` 不传 `box` 只在模板自身标注位置

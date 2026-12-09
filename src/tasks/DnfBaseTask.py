@@ -79,12 +79,12 @@ class DnfBaseTask(BaseTask):
         apply_log_noise()
         self._enabled_when_started = None
         self.default_config.update({
-            'back to town after task': True,
-            'dry run': False,
+            '任务结束返回城镇': True,
+            '演练模式': False,
         })
         self.config_description.update({
-            'back to town after task': '任务结束后自动返回城镇界面',
-            'dry run': '演练模式：只做识别与导航，不点击购买/分解/领取等会改变游戏数据的按钮',
+            '任务结束返回城镇': '任务结束后自动返回城镇界面',
+            '演练模式': '只做识别与导航，不点击购买/分解/领取等会改变游戏数据的按钮',
         })
 
     def config_value(self, key, default=None):
@@ -101,7 +101,7 @@ class DnfBaseTask(BaseTask):
     @property
     def dry_run(self):
         """是否为演练模式（不执行破坏性操作）。"""
-        return bool(self.config_value('dry run', False)) or os.environ.get('DNFM_DRY_RUN') == '1'
+        return bool(self.config_value('演练模式', False)) or os.environ.get('DNFM_DRY_RUN') == '1'
 
     def stop_requested(self):
         """GUI 的停止按钮/热键是否被按下。
@@ -664,7 +664,7 @@ class DnfBaseTask(BaseTask):
             # 用户点了停止：不要再跑去点「返回城镇」，把停止信号留给框架收尾
             self.log_info('已停止，跳过回城收尾')
             return False
-        if self.config_value('back to town after task', True):
+        if self.config_value('任务结束返回城镇', True):
             if not self.ensure_return_to_town(4):
                 title = self.current_panel_title()
                 self.log_warning(f'任务结束但没回到城镇界面（当前界面：{title or "未知"}）')

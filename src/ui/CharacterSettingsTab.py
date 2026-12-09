@@ -12,7 +12,7 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
-    QGridLayout,
+    QComboBox,
     QHBoxLayout,
     QScrollArea,
     QVBoxLayout,
@@ -21,14 +21,13 @@ from PySide6.QtWidgets import (
 
 from ok.core.icons import Icon
 from ok.ui.qt.kit import Button, Label, show_toast
-from ok.ui.qt.kit.cards import Card as KitCard
-from ok.ui.qt.widget.CustomTab import CustomTab
 
 from src.dnf import daily_state
-from src.ui.style.widgets import Divider, PageHeader
+from src.ui.style import layout
+from src.ui.style.widgets import Divider, PageHeader, StyledTab, bare_card
 
 
-class CharacterSettingsTab(CustomTab):
+class CharacterSettingsTab(StyledTab):
     """每个角色一行的日常勾选。"""
 
     icon = Icon.PEOPLE
@@ -41,7 +40,6 @@ class CharacterSettingsTab(CustomTab):
         super().__init__()
         self._boxes: dict[int, dict[str, QCheckBox]] = {}
         self._names: dict[int, str] = {}
-        self.vBoxLayout.setSpacing(16)
 
         self.header = PageHeader(
             '角色设置',
@@ -55,30 +53,71 @@ class CharacterSettingsTab(CustomTab):
         self.refresh_button.clicked.connect(self.refresh)
         self.add_widget(self.header)
 
-        self.summary = Label('', role='secondary')
-        self.add_widget(self.summary)
-
+        self.add_widget(self._build_kind_card())
         self.add_widget(self._build_card())
         self.refresh()
 
     # ------------------------------------------------------------- 界面搭法
+    def _build_kind_card(self):
+        """按任务项批量勾选：选一个任务项，对它执行全部勾选 / 全部取消。"""
+
+        kind_card = bare_card()
+        row = QHBoxLayout(kind_card)
+        row.setContentsMargins(*layout.CARD_MARGINS)
+        row.setSpacing(layout.ROW_GAP)
+        row.addWidget(Label('按任务项批量：', role='secondary'))
+        self.kind_combo = QComboBox(kind_card)
+        self.kind_combo.setMinimumWidth(layout.COMBO_MIN_WIDTH)
+        for kind in daily_state.KINDS:
+            self.kind_combo.addItem(daily_state.LABELS[kind])
+        row.addWidget(self.kind_combo)
+        yes = Button('全部勾选', variant='subtle', size='small', icon='check')
+        yes.clicked.connect(lambda: self._set_kind(self.kind_combo.currentText(), True))
+        row.addWidget(yes)
+        no = Button('全部取消', variant='subtle', size='small', icon='reset')
+        no.clicked.connect(lambda: self._set_kind(self.kind_combo.currentText(), False))
+        row.addWidget(no)
+        row.addWidget(Label('只影响所选任务项，其它项保持不动', role='caption'))
+        row.addStretch(1)
+        return kind_card
+
+    def _set_kind(self, label_text, enabled):
+        if not label_text:
+            return
+        daily_state.set_label_for_all_characters(label_text, enabled)
+        self.refresh()
+        self._status(f'已把「{label_text}」对全部角色{"勾选" if enabled else "取消"}')
+
+
     def _build_card(self):
-        card = KitCard(look='default')
-        outer = QVBoxLayout(card)
+        list_card = bare_card()
+        outer = QVBoxLayout(list_card)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        scroll = QScrollArea(card)
+        head = QHBoxLayout()
+        head.setContentsMargins(*layout.CARD_HEAD_MARGINS)
+        head.setSpacing(layout.GAP_SM)
+        head.addWidget(Label('角色名单', 'subtitle'))
+        self.summary = Label('', 'caption')
+        head.addWidget(self.summary)
+        head.addStretch(1)
+        outer.addLayout(head)
+
+        scroll = QScrollArea(list_card)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.body = QWidget()
         self.body_layout = QVBoxLayout(self.body)
-        self.body_layout.setContentsMargins(20, 12, 20, 16)
+        self.body_layout.setContentsMargins(*layout.LIST_BODY_MARGINS)
         self.body_layout.setSpacing(0)
         scroll.setWidget(self.body)
-        outer.addWidget(scroll)
-        return card
+        # 滚动区不自绘底色，露出卡片本体（深色主题下不这样就有一块白）
+        for widget in (scroll, scroll.viewport(), self.body):
+            widget.setAutoFillBackground(False)
+        outer.addWidget(scroll, 1)
+        return list_card
 
     def _clear_body(self):
         while self.body_layout.count():
@@ -93,19 +132,20 @@ class CharacterSettingsTab(CustomTab):
         """一行：序号 + 昵称 + 五个复选框。"""
 
         row = QWidget(self.body)
-        layout = QHBoxLayout(row)
-        layout.setContentsMargins(0, 8, 0, 8)
-        layout.setSpacing(12)
+        row_layout = QHBoxLayout(row)
+        row_layout.setContentsMargins(*layout.LIST_ROW_MARGINS)
+        row_layout.setSpacing(layout.ROW_GAP)
 
         badge = Label(f'{index:02d}', role='caption')
-        badge.setFixedWidth(28)
+        badge.setObjectName('stepBadge')
+        badge.setFixedSize(layout.BADGE_SIZE, layout.BADGE_SIZE)
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(badge)
+        row_layout.addWidget(badge)
 
-        title = Label(name, role='body')
-        title.setMinimumWidth(180)
-        layout.addWidget(title)
-        layout.addStretch(1)
+        title = Label(name, role='strong')
+        title.setMinimumWidth(layout.NAME_MIN_WIDTH)
+        row_layout.addWidget(title)
+        row_layout.addStretch(1)
 
         boxes = {}
         checked_labels = set(labels)
@@ -114,7 +154,7 @@ class CharacterSettingsTab(CustomTab):
             box = QCheckBox(label_text, row)
             box.setChecked(label_text in checked_labels)
             box.stateChanged.connect(lambda _state, i=index: self._on_toggle(i))
-            layout.addWidget(box)
+            row_layout.addWidget(box)
             boxes[label_text] = box
 
         self._boxes[index] = boxes

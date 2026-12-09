@@ -97,6 +97,22 @@ def game_view_size(client_width, client_height):
     return int(client_width), max(int(client_height) - GAME_TOOLBAR_HEIGHT, 0)
 
 
+def _captureblt():
+    # win32con 没有 CAPTUREBLT 常量，直接给值
+    return getattr(win32con, 'CAPTUREBLT', 0x40000000)
+
+
+def _print_window(hwnd, hdc, flags):
+    """pywin32 不导出 PrintWindow，直接调 user32；返回 0/1 表示是否成功。"""
+
+    import ctypes
+
+    user32 = ctypes.windll.user32
+    user32.PrintWindow.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint]
+    user32.PrintWindow.restype = ctypes.c_bool
+    return bool(user32.PrintWindow(ctypes.c_void_p(hwnd), ctypes.c_void_p(hdc), ctypes.c_uint(flags)))
+
+
 def _grab_screen_region(hwnd):
     """从屏幕 DC 直接拷贝窗口客户区（PrintWindow 抓不到时的兜底，要求窗口可见）。"""
     _windows()
@@ -119,7 +135,7 @@ def _grab_screen_region(hwnd):
         bitmap.CreateCompatibleBitmap(source_dc, width, height)
         memory_dc.SelectObject(bitmap)
         memory_dc.BitBlt((0, 0), (width, height), source_dc, (origin_x, origin_y),
-                         win32con.SRCCOPY | win32con.CAPTUREBLT)
+                         win32con.SRCCOPY | _captureblt())
         info = bitmap.GetInfo()
         bits = bitmap.GetBitmapBits(True)
         array = np.frombuffer(bits, dtype=np.uint8).reshape(info['bmHeight'], info['bmWidth'], 4)
@@ -150,7 +166,9 @@ def capture_client(hwnd=None):
         bitmap = win32ui.CreateBitmap()
         bitmap.CreateCompatibleBitmap(mfc_dc, width, height)
         save_dc.SelectObject(bitmap)
-        win32gui.PrintWindow(hwnd, save_dc.GetSafeHdc(), 1)  # PW_CLIENTONLY
+        # 2 = PW_RENDERFULLCONTENT（DWM 合成窗口必须用它才不会回黑图），失败再退回 1
+        if not _print_window(hwnd, save_dc.GetSafeHdc(), 2):
+            _print_window(hwnd, save_dc.GetSafeHdc(), 1)
         bits = bitmap.GetBitmapBits(True)
         image = np.frombuffer(bits, dtype=np.uint8).reshape(height, width, 4)[:, :, :3].copy()
         win32gui.DeleteObject(bitmap.GetHandle())
@@ -168,11 +186,13 @@ def capture_client(hwnd=None):
         return _grab_screen_region(hwnd)
 
 
-def content_bbox(image, min_contrast=6.0):
+def content_bbox(image, min_contrast=6.0, skip_top=0):
     """找出画面里「有内容」的区域，返回 ``(x, y, w, h)``；全空白返回 ``None``。
 
     Androws 放大窗口后不一定跟着重绘游戏画布，剩下的地方是纯色留白；
     这里用每行/每列的灰度标准差把留白切掉，用来判断画面有没有铺满。
+    ``skip_top`` 用来跳过客户区顶部那条 Androws 自己的工具栏（它一直有内容，
+    会让人误以为画面铺满了）。
     """
     if image is None:
         return None
@@ -187,12 +207,17 @@ def content_bbox(image, min_contrast=6.0):
         gray = array.astype(np.float32)
     if gray.size == 0:
         return None
+    offset = max(0, min(int(skip_top), gray.shape[0] - 1))
+    if offset:
+        gray = gray[offset:, :]
+    if gray.size == 0:
+        return None
     columns = np.where(gray.std(axis=0) > min_contrast)[0]
     rows = np.where(gray.std(axis=1) > min_contrast)[0]
     if columns.size == 0 or rows.size == 0:
         return None
     left, right = int(columns[0]), int(columns[-1])
-    top, bottom = int(rows[0]), int(rows[-1])
+    top, bottom = int(rows[0]) + offset, int(rows[-1]) + offset
     return left, top, right - left + 1, bottom - top + 1
 
 
@@ -271,20 +296,31 @@ def measure_content(hwnd=None):
         return None
     hwnd = window[0]
     client = client_size(hwnd)
-    bbox = content_bbox(capture_client(hwnd))
+    image = capture_client(hwnd)
+    # 客户区顶部那条是 Androws 自己的标题栏，一直有内容，量之前先跳掉
+    bbox = content_bbox(image, skip_top=GAME_TOOLBAR_HEIGHT)
     if bbox is None:
         return client, None
-    return client, (bbox[2], bbox[3])
+    # 游戏画布固定 16:9，用「量到的高度」推宽度最稳：竖边黑边和窗口边框
+    # 都会让直接量出来的宽度少几个像素，按高度推就不会越缩越小。
+    height = min(bbox[3], max(client[1] - GAME_TOOLBAR_HEIGHT, 1))
+    width = min(client[0], int(round(height * 16 / 9)))
+    return client, (width, height)
 
 
 def fit_window_to_content(hwnd=None):
     """把窗口缩到「刚好装下 Androws 实际画出来的画面」，去掉留白。"""
-    measured = measure_content(hwnd)
+    window = find_game_window() if hwnd is None else (hwnd, '')
+    if window is None:
+        return False, '没找到 Androws 游戏窗口，请先在 Androws 里打开游戏'
+    if win32gui.IsIconic(window[0]):
+        return False, '游戏窗口现在是最小化的，请先还原窗口再点「贴合画面」'
+    measured = measure_content(window[0])
     if measured is None:
         return False, '没找到 Androws 游戏窗口，请先在 Androws 里打开游戏'
     _, content = measured
     if content is None:
-        return False, '抓不到游戏画面，暂时没法贴合；请先让游戏窗口可见再试'
+        return False, '抓不到游戏画面：窗口可能被别的程序完全遮住，或被最小化了；把游戏窗口放到前台再试一次'
     width, height = content
     if width < MIN_WINDOW_WIDTH:
         return False, f'画面尺寸异常（{width}*{height}），请手动调整窗口'

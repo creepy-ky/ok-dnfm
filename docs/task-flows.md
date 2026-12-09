@@ -57,7 +57,8 @@ ensure_game_ready()          # 等模拟器/游戏就绪，唤醒屏幕，确保
 
 ### 1.5 演练模式（dry run）
 
-- 全局：环境变量 `DNFM_DRY_RUN=1`；单个任务：任务配置页的「dry run」勾选项。
+- 全局：环境变量 `DNFM_DRY_RUN=1`；单个任务：任务配置页的「演练模式」勾选项
+  （配置键就叫 `演练模式`，随界面语言翻译成 "dry run"）。
 - 演练时任务照常识别和导航，但**不点**「购买 / 分解 / 领取 / 发送」这类改变游戏数据的按钮：
   - 商城：只记录「购买按钮可点」；
   - 神秘商店：只记录购物车消耗，不结算、不刷新；
@@ -68,7 +69,7 @@ ensure_game_ready()          # 等模拟器/游戏就绪，唤醒屏幕，确保
 
 ### 1.6 结束收尾
 
-`finish()`（`src/tasks/DnfBaseTask.py:581`）：任务配置 `back to town after task` 为真（默认）
+`finish()`（`src/tasks/DnfBaseTask.py:661`）：任务配置 `任务结束返回城镇` 为真（默认）
 且没有停止请求时，`ensure_return_to_town(3)` 回到城镇；回不去只警告、不判失败。
 
 关面板（`close_panel()`）先点左上返回箭头，最多点 2 次；界面标题还没变说明中间压着确认弹窗，
@@ -110,8 +111,13 @@ Androws 的虚拟屏分辨率存在它自己的加密配置里，adb 的 `wm siz
   - pygetwindow 的 `resizeTo` 内部同样走 SetWindowPos，但会先 restore，部分窗口只吃这一套；
   - 两步 SetWindowPos 先差 1px 再落目标尺寸，逼 Androws 重新排版一次；
   - 每种策略后都等 `_wait_client_size()`（±4px，最多 1s）确认，失败换下一种；
-- 「贴合画面」= `fit_window_to_content()`：PrintWindow 抓客户区（纯色时退回屏幕拷贝），
-  用每行/每列灰度标准差切掉留白（`content_bbox()`），再把窗口缩到内容大小；
+- 「贴合画面」= `fit_window_to_content()`：先拒绝最小化的窗口（提示先还原），再用
+  `capture_client()` 抓客户区——`PrintWindow` 先试 `PW_RENDERFULLCONTENT`（2，DWM 合成窗口
+  用它才不回黑图），失败退回 `PW_CLIENTONLY`（1），再失败才屏幕拷贝（`BitBlt` 的
+  `CAPTUREBLT` 在 win32con 没有，用 `_captureblt()` 给 0x40000000）；`content_bbox()` 用每行/
+  每列灰度标准差切掉留白，`skip_top=GAME_TOOLBAR_HEIGHT` 跳过一直有内容的工具栏；量到的
+  高度按 **16:9 推宽度**（竖边黑边和窗口边框会让直接量到的宽度偏小，越缩越窄），再缩窗口；
+  窗口被别的程序完全遮住时提示「把游戏窗口放到前台再试」；
 - Androws.exe 是管理员进程，本程序也必须以管理员身份运行，否则窗口 API 报错误 5（UIPI）；
   界面提示并提供「以管理员身份重启」（`ShellExecuteW("runas")`，UAC 取消算失败）；
 - 只改窗口大小，**不改游戏内渲染分辨率**；顶部设备栏显示的分辨率要等 ok-script 刷新设备后才更新。
@@ -137,7 +143,9 @@ Androws 的虚拟屏分辨率存在它自己的加密配置里，adb 的 `wm siz
 - `KINDS = ('shop', 'shout', 'mail', 'mystic', 'dismantle')` 就是五项日常的顺序；
 - `current` 是「当前角色」的名单序号，批量切换前写入；
 - 跨天自动清空 `chars`（`load_state()` 发现 `date` 不是今天就重建）；
-- 界面「角色进度」页的「重置今日记录」只清某个角色的这五项（`clear_character()`），不影响别人。
+- 界面「角色进度」页页头的「重置所有角色记录」清空所有角色的今日记录（`reset_all_characters()`，
+  保留当前角色指针）；右侧明细卡的「重置当前角色记录」只清选中角色的这五项
+  （`reset_character()`），两个都要二次确认。
 
 `configs/character_daily.json`（同模块）存「每个角色要跑哪几项」：
 
@@ -147,6 +155,8 @@ Androws 的虚拟屏分辨率存在它自己的加密配置里，adb 的 `wm siz
 
 - **按角色昵称**保存，不是按名单序号，所以名单重排/插号不会让勾选错位；
 - 一项都不勾 = 跳过这个角色；没出现过的角色按五项全开；
+- 界面「角色设置」页顶部是「按任务项批量」：选一项任务后点「全部勾选 / 全部取消」，
+  只动这一项（`set_label_for_all_characters()`），其它项保持不动；
 - 首次启动会尝试从旧的「批量-角色日常」配置 `configs/DnfBatchDailyTask.json`
   里的 `NN.角色名: [...]` 迁移一次（`_migrate_daily_choices()`）。
 
@@ -467,6 +477,7 @@ $py = ".\.venv\Scripts\python.exe"
 | 神秘商店「0 次刷新也算完成」/直接停 | 免费次数读不到时 `_free_counter(tries=2)` 会重读；一次没刷新也没购买会记 skipped 而不是完成 |
 | 显示设置调整失败 | 窗口是否最大化（会先 restore）；日志里会写明是 pygetwindow / SetWindowPos / MoveWindow 哪种生效 |
 | 显示设置报「需要管理员」 | Androws 是管理员进程，本程序也要用「以管理员身份重启」 |
+| 点「贴合画面」提示抓不到画面 | 窗口被别的程序完全遮住或被最小化；把它放到前台再试（`measure_content()` 会先跳过 40px 工具栏） |
 
 ---
 
@@ -476,4 +487,8 @@ $py = ".\.venv\Scripts\python.exe"
 2. 所有点击用 `click_found(found, '中文标签')`，保证日志可读；
 3. 等待界面变化用 `wait_for()`，不要新增固定 `sleep()`；
 4. 每个「跳过/失败」分支都写 `mark_skipped(kind, 原因)`，否则进度表会显示「—」让人误以为没跑；
-5. 改界面流程后同步更新本文与 README 的「功能任务」表。
+5. 改界面流程后同步更新本文与 README 的「功能任务」表；
+6. 界面间距只从 `src/ui/style/layout.py` 取（4 的倍数：`GAP_XS` 4 / `GAP_SM` 8 / `GAP_MD` 12 /
+   `GAP_LG` 16 / `GAP_XL` 20，卡片 `CARD_MARGINS`，行 `LIST_ROW_MARGINS`），字号只挑
+   `qss.py` 的角色（`display`/`title`/`subtitle`/`strong`/`body`/`secondary`/`caption`），
+   页面里不要写裸数字或 `setFont`；自定义页面继承 `StyledTab`，卡片用 `card()` / `bare_card()`。
