@@ -18,7 +18,6 @@ both go through the Androws emulator's ADB (pure ADB mode, no Windows window cap
 | Mail - Character Mail | Opens the mailbox, claims character mail when it is not empty |
 | Mystic Shop - Refresh and Buy | Adventure -> Mystic Shop, spends the free refreshes and buys affordable items |
 | Dismantle - Gear | Backpack -> Dismantle, including both confirmations and the reward dialog |
-| Farm - Auto Dungeon Run | Town -> Commission -> Daily -> Heroic Dungeon -> Energy Furnace (Normal), enters and fights (arrow keys to move, skill keys to attack, X for normal attacks and pickups), prefers "Retry" after a clear, and stops at the fatigue reserve (10 by default, needed for fatigue burn) or the configured run count |
 
 Every task starts in town and returns to town when it finishes. The step-by-step flow of every task
 (what it recognises, what it taps, how success is judged) lives in **[docs/task-flows.md](docs/task-flows.md)**.
@@ -75,7 +74,6 @@ Or start it manually - **always with the venv interpreter**, because dependencie
 
 $py = ".\.venv\Scripts\python.exe"
 & $py tests\run_task.py mail          # one task from the command line
-& $py tests\run_task.py dungeon       # farm - auto dungeon run
 $env:DNFM_DRY_RUN = "1"               # dry run: never clicks buy / dismantle / claim / send
 ```
 
@@ -87,16 +85,10 @@ The GUI sidebar has custom pages under Game and Develop:
   the right (reason + status + Reset this character). Data comes from `configs/dnf_state.json` (cleared
   automatically on a new day); "Reset all characters" clears every record after confirmation and the
   detail card can clear just the selected one; "Open Progress File" opens `configs/char_progress.md`.
-- **Farm - Auto Dungeon Run**: shows the farm task's settings (target dungeon, difficulty, max runs, run
-  timeout, stuck timeout, skill cooldown, fatigue reserve, fatigue burn) and a Run Task button; the task
-  itself stays hidden from the Tasks list and runs from this page.
 - **Character Settings**: five checkboxes per character; a click is saved immediately to
   `configs/character_daily.json` (keyed by nickname). "Bulk by task" picks one daily and "Check all /
   Uncheck all" touches only that one (the other four stay as they are); the header's "Select all /
   Clear all / Refresh" act on every character. Unchecking all five skips that character.
-- **Game Keys** (Develop): the direction pad as a cross plus 21 skill slots in 7 / 7 / 7 rows, matching
-  the in-game "Skill Key Settings" layout. Click a slot, press the key the game actually uses and it is
-  saved to `configs/game_keys.json`; "Restore defaults" resets everything.
 - **Display Settings**: resize the Androws game window to a common 16:9 size (1280x720 / 1366x768 /
   1600x900 / 1920x1080 / 2560x1440; the list only shows sizes that fit both the in-game render
   resolution and the largest canvas measured to fill the window), or "Fit to content" to shrink the window
@@ -110,7 +102,7 @@ overridden), QSS, the MiSans font (`assets/fonts/`, shipped in the repo) and com
 `src/config.py` calls `install_ui_style()` once the Qt application exists, with the ok-bd2 blue
 (`#0F6CBD`) pinned as accent.
 
-Custom pages (Character Progress, Farm, Character Settings, Game Keys, Display Settings) share one
+Custom pages (Character Progress, Character Settings, Display Settings) share one
 spacing scale with the library pages, so switching tabs no longer jumps between tight and loose:
 
 - spacing only comes from `src/ui/style/layout.py` and is always a multiple of 4: page gap `PAGE_GAP`
@@ -252,12 +244,6 @@ $py = ".\.venv\Scripts\python.exe"
   mode; check each task once manually before the first real run.
 - The mall "Special Follow" buyable check depends on OCR reading the bottom-left tab and the
   bottom-right Buy button (position and colour).
-- "Farm - Auto Dungeon Run" fights blind: it sends the direction / skill keys bound on **Develop -> Game
-  Keys** and uses normal attack (X by default) for finishing blows and pickups; without bindings it falls
-  back to pushing the joystick and tapping the on-screen skill slots. Pickups stack three ways (tap the
-  "Pick up" prompt, tap the ground around the character, add a normal attack). Skill slots and pacing are
-  hard-coded from 1360x762 captures, so a different class or dungeon may need recalibration; set "Max
-  runs" to 1 the first time and watch one full run.
 - Display Settings only changes the Androws window size, not the in-game render resolution; the list of
   sizes is filtered by that resolution, and the program must run as administrator to move the window.
 - Colours follow the system light/dark mode (both palettes are overridden with ok-bd2 tokens); the MiSans

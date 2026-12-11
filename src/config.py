@@ -34,10 +34,10 @@ _disable_pyappify_update_check()
 install_log_noise()
 # 换一套界面风格（配色/MiSans 字体/字号阶梯），在 QApplication 建好之后才生效
 install_ui_style()
-# 允许自定义页声明 section（「游戏按键」挂在「开发」分组）
+# 允许自定义页声明 section（「显示设置」挂在「开发」分组）
 install_section_patch()
 
-version = "1.5.0"
+version = "1.5.1"
 # 上传时由 scripts/bump_version.py 与 pyproject.toml 同步，打包时 PyAppify 也可能覆盖
 
 gui_config = {
@@ -62,8 +62,6 @@ config = {
     # 左侧栏「游戏」分组下的自定义页面：角色进度
     'custom_tabs': [['src.ui.CharProgressTab', 'CharProgressTab'],
                     ['src.ui.CharacterSettingsTab', 'CharacterSettingsTab'],
-                    ['src.ui.DungeonTab', 'DungeonTab'],
-                    ['src.ui.GameKeysTab', 'GameKeysTab'],
                     ['src.ui.GameSizeTab', 'GameSizeTab']],
     'gui_icon': 'icons/icon.png',
     'wait_until_before_delay': 0,
@@ -102,7 +100,6 @@ config = {
         ["src.tasks.dnf_mystic", "DnfMysticShopTask"],
         ["src.tasks.dnf_dismantle", "DnfDismantleTask"],
         ["src.tasks.dnf_char", "DnfSwitchCharacterTask"],
-        ["src.tasks.dnf_dungeon", "DnfDungeonFarmTask"],
         ["ok", "DiagnosisTask"],
     ],
 }
