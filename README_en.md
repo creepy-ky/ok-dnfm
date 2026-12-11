@@ -51,9 +51,18 @@ failing on a black frame.
 
 ## Install
 
-Easiest: double-click `安装.cmd` (creates `.venv`, upgrades pip, installs requirements, self-checks).
+**End users**: download an installer from [Releases](https://github.com/creepy-ky/ok-dnfm/releases):
 
-Manual equivalent:
+| File | Size | Notes |
+| --- | --- | --- |
+| `ok-dnfm-win32-online-setup-<version>.exe` | ~4 MB | Online installer: fetches Python and dependencies on first start, then auto-updates |
+| `ok-dnfm-win32-release-setup-<version>.exe` | ~175 MB | Offline installer: Python and dependencies bundled, works without network |
+| `ok-dnfm-win32-release-<version>.zip` | ~240 MB | Portable: unpack and run `ok-dnfm.cmd`, no launcher and no auto-update |
+
+After installing, start it from the Start menu / desktop shortcut; the PyAppify launcher checks for
+updates on startup.
+
+**Developers**: create the virtual environment in this repository (independent of the installers):
 
 ```powershell
 py -3.12 -m venv .venv
@@ -64,9 +73,10 @@ python -m pip install --index-url https://pypi.org/simple/ --no-deps --upgrade -
 
 ## Run
 
-Easiest: double-click `启动.cmd` (no console) or `启动-调试.cmd` (keeps the console with logs).
+**End users** start the installed app from its shortcut; the launcher checks for updates.
 
-Or start it manually - **always with the venv interpreter**, because dependencies live in `.venv`:
+**Developers** start it from the venv - **always with the venv interpreter**, because dependencies
+live in `.venv`:
 
 ```powershell
 .\.venv\Scripts\python.exe main.py           # normal start
@@ -249,12 +259,32 @@ $py = ".\.venv\Scripts\python.exe"
 - Colours follow the system light/dark mode (both palettes are overridden with ok-bd2 tokens); the MiSans
   font ships in `assets/fonts/`.
 
-## Packaging (portable build)
+## Packaging and releases
 
-A ready-made build lives at `dist/ok-dnfm-win32-portable.zip` (about 250 MB); unzip it and run
-`ok-dnfm.exe`. See the Chinese README for the full build steps
-(`pyinstaller main.spec`, then copy `assets/` - templates, characters.json and the fonts - `i18n/`
-and `configs/`).
+Releases are built by PyAppify: **pushing a `v*` tag produces the installers**, no Rust/MSVC or local
+packaging toolchain needed.
+
+```powershell
+pwsh scripts\release.ps1 -Note "what changed"   # bump + changelog + commit + tag + push
+```
+
+`.github/workflows/build.yml` then runs [ok-oldking/pyappify-action](https://github.com/ok-oldking/pyappify-action)
+on `windows-latest` and attaches the output to the matching Release:
+
+| Artifact | Notes |
+| --- | --- |
+| `ok-dnfm-win32-online-setup-<version>.exe` | Online installer (launcher only, pulls code and deps on first start) |
+| `ok-dnfm-win32-release-setup-<version>.exe` | Offline installer (Python and deps bundled) |
+| `ok-dnfm-win32-release-<version>.zip` | Portable archive (run `ok-dnfm.cmd`) |
+
+Settings live in `pyappify.yml`: `git_url` points at this repository (the launcher clones from it and
+auto-updates), `keep_releases: 5` keeps the newest five release tags. Update notes come from
+`CHANGELOG.md` (`## <tag>` starts a version, `- ` starts a note).
+
+> Local packaging also works with the official prebuilt launcher: put the `pyappify.exe` from
+> [Releases](https://github.com/ok-oldking/pyappify/releases) next to `pyappify.yml` and run it; it clones
+> the code, downloads Python, installs dependencies and creates `data/`. Ship
+> `pyappify.exe + pyappify.yml + data/` as the offline package.
 
 ## License / credits
 

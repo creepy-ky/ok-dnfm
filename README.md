@@ -48,9 +48,17 @@
 
 ## 安装
 
-**最简单**：双击 `安装.cmd`，它会创建 `.venv`、升级 pip、安装依赖并自检。
+**普通用户**：从 [Releases](https://github.com/creepy-ky/ok-dnfm/releases) 下载安装器：
 
-手动安装等价于：
+| 文件 | 大小 | 说明 |
+| --- | --- | --- |
+| `ok-dnfm-win32-online-setup-<版本>.exe` | 约 4 MB | 在线安装器：首次启动时下载 Python 与依赖，之后自动检查更新 |
+| `ok-dnfm-win32-release-setup-<版本>.exe` | 约 175 MB | 离线安装器：Python 与依赖全部打包，装完即用，不依赖网络 |
+| `ok-dnfm-win32-release-<版本>.zip` | 约 240 MB | 免安装包：解压后运行 `ok-dnfm.cmd`，不带启动器与自动更新 |
+
+装好后从开始菜单 / 桌面快捷方式启动，PyAppify 启动器会在启动时检查新版本。
+
+**开发者**：在本仓库里手动建虚拟环境（与安装器无关）：
 
 ```powershell
 py -3.12 -m venv .venv
@@ -65,9 +73,9 @@ python -m pip install --index-url https://pypi.org/simple/ --no-deps --upgrade -
 
 ### 图形界面
 
-**最简单**：双击 `启动.cmd`（无控制台窗口）。想看日志就双击 `启动-调试.cmd`。
+**普通用户**：装好后直接从快捷方式启动，启动器会自动检查更新。
 
-也可以手动启动，注意**必须用虚拟环境里的 Python**：
+**开发者**：用手动建好的虚拟环境启动，注意**必须用虚拟环境里的 Python**：
 
 ```powershell
 .\.venv\Scripts\python.exe main.py           # 正常启动
@@ -264,37 +272,30 @@ $py = ".\.venv\Scripts\python.exe"
   限制（下拉会自动过滤），且需要本程序以管理员身份运行（Androws 是管理员进程）。
 - 界面配色跟随系统深浅色（浅/深两套 token 都换成了 ok-bd2 的色板），MiSans 字体随 `assets/fonts/` 分发。
 
-## 打包（免安装便携版）
+## 打包与发布
 
-已经打好的包：`dist/ok-dnfm-win32-portable.zip`（约 250 MB），解压后双击
-`ok-dnfm.cmd` 即可运行，**目标机器不需要装 Python**：
+发布走 PyAppify：**推一个 `v*` 标签就自动出包**，不需要本地装 Rust/MSVC 或 Python 打包工具。
 
-```
-ok-dnfm-portable/
-  runtime/            内置 Python 3.12 + 全部依赖
-  app/                程序本体（src、assets/templates、icons、i18n）
-  ok-dnfm.cmd         正常启动（无控制台）
-  ok-dnfm-debug.cmd   带控制台启动，出错能看到堆栈
-  使用说明.txt
+```powershell
+pwsh scripts\release.ps1 -Note "本次更改说明"   # 升版本 + 写 CHANGELOG + 提交 + 打 tag + 推送
 ```
 
-重新打包的办法（在本仓库根目录）：
+推送后 `.github/workflows/build.yml` 在 `windows-latest` 上用
+[ok-oldking/pyappify-action](https://github.com/ok-oldking/pyappify-action) 构建，产物挂到对应 Release：
 
-1. 准备一个干净目录，只放运行需要的文件：
-   `main.py`、`requirements.txt`、`assets/`（templates、characters.json、fonts 里的 MiSans 字体）、
-   `icons/`、`i18n/`、`src/`；
-2. 复制一份 CPython 3.12 解释器作为 `runtime/`（只需
-   `python.exe`/`pythonw.exe`/`python3.dll`/`python312.dll`/`vcruntime140*.dll`、
-   `DLLs/`、`Lib/` 去掉 `site-packages`/`test`/`idlelib`/`tkinter`/`ensurepip`、
-   `Lib/site-packages/pip`）；
-3. `runtime\python.exe -m pip install --no-deps -r app\requirements.txt`；
-4. 写好 `ok-dnfm.cmd` 后用 zip/7z 打包。
+| 产物 | 说明 |
+| --- | --- |
+| `ok-dnfm-win32-online-setup-<版本>.exe` | 在线安装器（只带 launcher，首启动拉代码与依赖） |
+| `ok-dnfm-win32-release-setup-<版本>.exe` | 离线安装器（Python + 依赖全打包） |
+| `ok-dnfm-win32-release-<版本>.zip` | 免安装包（解压跑 `ok-dnfm.cmd`） |
 
-> 想走 PyAppify 的正式安装包（`setup.exe`，带自动更新），仓库里已附 `pyappify.yml`：
-> 推送到 GitHub 打 `v*` 标签，用
-> [ok-oldking/pyappify-action](https://github.com/ok-oldking/pyappify-action) 构建即可。
-> 本地构建该 launcher 需要 Rust + MSVC 工具链（因为它要现场编译 launcher），
-> 所以便携版没有走这条路。
+配置在 `pyappify.yml`：`git_url` 指向本仓库（launcher 靠它 clone 代码并自动更新），
+`keep_releases: 5` 只保留最近 5 个版本的 tag。更新说明取自 `CHANGELOG.md`
+（格式：`## <tag>` 起版本、`- ` 起条目）。
+
+> 本地手动打包也可以用官方预编译启动器：把 [Releases](https://github.com/ok-oldking/pyappify/releases)
+> 里的 `pyappify.exe` 放到仓库根（与 `pyappify.yml` 同级）双击，它会 clone 代码、下载 Python、
+> 安装依赖并生成 `data/`；把 `pyappify.exe + pyappify.yml + data/` 一起分发即是离线全量包。
 
 ## 致谢
 
