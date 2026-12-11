@@ -5,6 +5,13 @@
 
 ## [Unreleased]
 
+## [1.5.2] - 2026-12-11
+
+### 变更
+
+- 新增 GitHub Actions 自动打包：推送 v* 标签后自动生成 Windows 安装器与免安装 zip，并挂到对应 Release
+- 补 pyappify.yml 说明：仓库转公开后填 git_url 即可启用在线安装与自动更新
+
 ## [1.5.1] - 2026-12-11
 
 ### 变更
