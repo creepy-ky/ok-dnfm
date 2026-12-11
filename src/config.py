@@ -37,7 +37,7 @@ install_ui_style()
 # 允许自定义页声明 section（「显示设置」挂在「开发」分组）
 install_section_patch()
 
-version = "1.5.2"
+version = "1.5.3"
 # 上传时由 scripts/bump_version.py 与 pyproject.toml 同步，打包时 PyAppify 也可能覆盖
 
 gui_config = {

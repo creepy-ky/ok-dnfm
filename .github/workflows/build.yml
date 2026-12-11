@@ -25,9 +25,8 @@ jobs:
         with:
           # 固定 launcher 版本，避免上游更新导致打包结果漂移（见 pyappify Releases）
           version: 'v1.2.9'
-          # 仓库目前是私有的，launcher 无法匿名 clone；改成打包本地文件，
-          # 仓库转公开后把这里改回 true 并在 pyappify.yml 里补 git_url 即可恢复自动更新。
-          use_git_url: false
+          # 仓库已公开：按 pyappify.yml 的 git_url 打包，这样安装器带在线安装 + 自动更新
+          use_git_url: true
           build_setup: true
           package_zip: true
           package_zip_format: zip
