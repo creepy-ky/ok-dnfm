@@ -7,6 +7,15 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
+# DNF 手游助手 中文语言包（简体中文为源语言，这里保持恒等翻译）
+msgid ""
+msgstr ""
+"Project-Id-Version: ok-dnfm 0.1.0\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
 msgid "切换-下个角色"
 msgstr "切换-下个角色"
 
@@ -40,11 +49,11 @@ msgstr "领取当前角色的角色邮件（0/101 视为已完成），完成后
 msgid "刷新-神秘商店"
 msgstr "刷新-神秘商店"
 
-msgid "冒险→神秘商店，用掉每日免费刷新并购买可买道具，用完自动回城"
-msgstr "冒险→神秘商店，用掉每日免费刷新并购买可买道具，用完自动回城"
-
 msgid "分解-装备分解"
 msgstr "分解-装备分解"
+
+msgid "疲劳值燃烧"
+msgstr "疲劳值燃烧"
 
 msgid "城镇→背包→分解→两层确认→获得道具→回城（演练模式下不会真的分解）"
 msgstr "城镇→背包→分解→两层确认→获得道具→回城（演练模式下不会真的分解）"
@@ -52,17 +61,11 @@ msgstr "城镇→背包→分解→两层确认→获得道具→回城（演练
 msgid "角色进度"
 msgstr "角色进度"
 
-msgid "今日角色进度"
-msgstr "今日角色进度"
-
 msgid "刷新"
 msgstr "刷新"
 
 msgid "打开进度表"
 msgstr "打开进度表"
-
-msgid "✓ 已完成 · ✗ 失败或跳过 · — 今天还没跑 · 点「刷新」重新读取"
-msgstr "✓ 已完成 · ✗ 失败或跳过 · — 今天还没跑 · 点「刷新」重新读取"
 
 msgid "显示设置"
 msgstr "显示设置"
@@ -73,20 +76,11 @@ msgstr "游戏分辨率"
 msgid "应用"
 msgstr "应用"
 
-msgid "恢复默认"
-msgstr "恢复默认"
-
-msgid "需要在 Androws 里先打开游戏窗口；切换后如果顶部设备栏还显示旧分辨率，点一下设备旁边的刷新按钮即可。"
-msgstr "需要在 Androws 里先打开游戏窗口；切换后如果顶部设备栏还显示旧分辨率，点一下设备旁边的刷新按钮即可。"
-
 msgid "只调整 Androws 游戏窗口，游戏内渲染分辨率不变。"
 msgstr "只调整 Androws 游戏窗口，游戏内渲染分辨率不变。"
 
 msgid "以管理员身份重启"
 msgstr "以管理员身份重启"
-
-msgid "Androws 是管理员进程：若提示需要权限，请点「以管理员身份重启」，或关闭本程序后用「右键 → 以管理员身份运行」重新打开。"
-msgstr "Androws 是管理员进程：若提示需要权限，请点「以管理员身份重启」，或关闭本程序后用「右键 → 以管理员身份运行」重新打开。"
 
 msgid "贴合画面"
 msgstr "贴合画面"
@@ -136,12 +130,6 @@ msgstr "把 {name} 的五项日常记录清空？下次运行会重新开始。"
 msgid "已重置 {name} 的今日记录"
 msgstr "已重置 {name} 的今日记录"
 
-msgid "已把「{label}」对全部角色勾选"
-msgstr "已把「{label}」对全部角色勾选"
-
-msgid "已把「{label}」对全部角色取消"
-msgstr "已把「{label}」对全部角色取消"
-
 msgid "演练模式"
 msgstr "演练模式"
 
@@ -150,3 +138,129 @@ msgstr "只影响所选任务项，其它项保持不动"
 
 msgid "游戏窗口尺寸"
 msgstr "游戏窗口尺寸"
+
+msgid "上"
+msgstr "上"
+
+msgid "下"
+msgstr "下"
+
+msgid "左"
+msgstr "左"
+
+msgid "右"
+msgstr "右"
+
+msgid "运行"
+msgstr "运行"
+
+msgid "刷图-自动刷本"
+msgstr "刷图-自动刷本"
+
+msgid "城镇「委托」→ 每日玩法 → 勇者地下城 → 能源熔炉-普通，按疲劳循环刷；疲劳为 0 自动结束。"
+msgstr "城镇「委托」→ 每日玩法 → 勇者地下城 → 能源熔炉-普通，按疲劳循环刷；疲劳为 0 自动结束。"
+
+msgid "委托→每日玩法→勇地下城→能源熔炉-普通，循环刷到疲劳为 0"
+msgstr "委托→每日玩法→勇地下城→能源熔炉-普通，循环刷到疲劳为 0"
+
+msgid "运行任务"
+msgstr "运行任务"
+
+msgid "任务设置"
+msgstr "任务设置"
+
+msgid "状态：读取中…"
+msgstr "状态：读取中…"
+
+msgid "状态：还没读到刷本任务…"
+msgstr "状态：还没读到刷本任务…"
+
+msgid "状态：运行中…"
+msgstr "状态：运行中…"
+
+msgid "状态：未运行"
+msgstr "状态：未运行"
+
+msgid "这个任务会真的进副本刷图，演练模式在下面的设置里单独控制。"
+msgstr "这个任务会真的进副本刷图，演练模式在下面的设置里单独控制。"
+
+msgid "没找到刷本任务"
+msgstr "没找到刷本任务"
+
+msgid "任务已经在运行了"
+msgstr "任务已经在运行了"
+
+msgid "已开始运行「刷图-自动刷本」"
+msgstr "已开始运行「刷图-自动刷本」"
+
+msgid "进副本前把游戏右上角的「疲劳值燃烧」调成这个状态（开启＝疲劳消耗翻倍）"
+msgstr "进副本前把游戏右上角的「疲劳值燃烧」调成这个状态（开启＝疲劳消耗翻倍）"
+
+msgid "保留疲劳"
+msgstr "保留疲劳"
+
+msgid "剩余疲劳 ≤ 这个值就停。燃烧疲劳要至少 10 点才能开，所以默认留 10"
+msgstr "剩余疲劳 ≤ 这个值就停。燃烧疲劳要至少 10 点才能开，所以默认留 10"
+
+msgid "目标副本"
+msgstr "目标副本"
+
+msgid "要刷的副本名（左侧列表里显示的名字，默认能源熔炉）"
+msgstr "要刷的副本名（左侧列表里显示的名字，默认能源熔炉）"
+
+msgid "难度"
+msgstr "难度"
+
+msgid "副本难度：普通 / 冒险 / 勇士"
+msgstr "副本难度：普通 / 冒险 / 勇士"
+
+msgid "最多刷几次"
+msgstr "最多刷几次"
+
+msgid "最多刷几次；0 = 只受疲劳限制，刷到入场按钮变灰为止"
+msgstr "最多刷几次；0 = 只受疲劳限制，刷到入场按钮变灰为止"
+
+msgid "单图超时（秒）"
+msgstr "单图超时（秒）"
+
+msgid "单张图最长耗时（秒），超时按失败处理并尝试退出副本"
+msgstr "单张图最长耗时（秒），超时按失败处理并尝试退出副本"
+
+msgid "卡死判定（秒）"
+msgstr "卡死判定（秒）"
+
+msgid "画面连续多少秒没有变化就判定卡住，尝试脱困"
+msgstr "画面连续多少秒没有变化就判定卡住，尝试脱困"
+
+msgid "技能冷却(秒)"
+msgstr "技能冷却(秒)"
+
+msgid "技能按下后大约多少秒不能再用；冷却中的技能会被跳过，避免空放"
+msgstr "技能按下后大约多少秒不能再用；冷却中的技能会被跳过，避免空放"
+
+msgid "游戏按键"
+msgstr "游戏按键"
+
+msgid "按游戏里「技能键设置」的键位来绑：点一格、按一下游戏里现在用的键，立刻保存。"
+msgstr "按游戏里「技能键设置」的键位来绑：点一格、按一下游戏里现在用的键，立刻保存。"
+
+msgid "恢复默认"
+msgstr "恢复默认"
+
+msgid "方向键"
+msgstr "方向键"
+
+msgid "和游戏里一样摆成十字"
+msgstr "和游戏里一样摆成十字"
+
+msgid "技能键"
+msgstr "技能键"
+
+msgid "默认对应游戏里 - ` [ 3 4 5 6 / Q W E R T X C / A S D F G B V"
+msgstr "默认对应游戏里 - ` [ 3 4 5 6 / Q W E R T X C / A S D F G B V"
+
+msgid "已把「{name}」绑到 {key}"
+msgstr "已把「{name}」绑到 {key}"
+
+msgid "已恢复默认键位"
+msgstr "已恢复默认键位"

@@ -19,6 +19,7 @@ from ok import run_task  # noqa: E402
 from src.config import config  # noqa: E402
 from src.tasks.dnf_char import DnfBatchDailyTask, DnfSwitchCharacterTask  # noqa: E402
 from src.tasks.dnf_dismantle import DnfDismantleTask  # noqa: E402
+from src.tasks.dnf_dungeon import DnfDungeonFarmTask  # noqa: E402
 from src.tasks.dnf_mail import DnfMailClaimTask  # noqa: E402
 from src.tasks.dnf_mystic import DnfMysticShopTask  # noqa: E402
 from src.tasks.dnf_shop import DnfShopSpecialFollowTask  # noqa: E402
@@ -30,6 +31,7 @@ TASKS = {
     'mail': DnfMailClaimTask,
     'mystic': DnfMysticShopTask,
     'dismantle': DnfDismantleTask,
+    'dungeon': DnfDungeonFarmTask,
     'switch': DnfSwitchCharacterTask,
     'batch': DnfBatchDailyTask,
 }

@@ -7,6 +7,15 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
+# DNF Mobile Assistant English catalog
+msgid ""
+msgstr ""
+"Project-Id-Version: ok-dnfm 0.1.0\n"
+"Language: en_US\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
 msgid "切换-下个角色"
 msgstr "Switch - Next Character"
 
@@ -40,11 +49,11 @@ msgstr "Claim the current character's mail (0/101 counts as done) and optionally
 msgid "刷新-神秘商店"
 msgstr "Mystic Shop - Refresh and Buy"
 
-msgid "冒险→神秘商店，用掉每日免费刷新并购买可买道具，用完自动回城"
-msgstr "Open Adventure -> Mystic Shop, spend the free refreshes, buy what is affordable and return to town"
-
 msgid "分解-装备分解"
 msgstr "Dismantle - Gear"
+
+msgid "疲劳值燃烧"
+msgstr "Fatigue Burn"
 
 msgid "城镇→背包→分解→两层确认→获得道具→回城（演练模式下不会真的分解）"
 msgstr "Town -> Backpack -> Dismantle -> two confirmations -> reward dialog -> back to town (dry run never dismantles)"
@@ -52,17 +61,11 @@ msgstr "Town -> Backpack -> Dismantle -> two confirmations -> reward dialog -> b
 msgid "角色进度"
 msgstr "Character Progress"
 
-msgid "今日角色进度"
-msgstr "Today's Character Progress"
-
 msgid "刷新"
 msgstr "Refresh"
 
 msgid "打开进度表"
 msgstr "Open Progress File"
-
-msgid "✓ 已完成 · ✗ 失败或跳过 · — 今天还没跑 · 点「刷新」重新读取"
-msgstr "✓ done · ✗ failed or skipped · — not run yet · click Refresh to reload"
 
 msgid "显示设置"
 msgstr "Display Settings"
@@ -73,20 +76,11 @@ msgstr "Game Resolution"
 msgid "应用"
 msgstr "Apply"
 
-msgid "恢复默认"
-msgstr "Reset to Default"
-
-msgid "需要在 Androws 里先打开游戏窗口；切换后如果顶部设备栏还显示旧分辨率，点一下设备旁边的刷新按钮即可。"
-msgstr "Open the game window in Androws first; if the device bar still shows the old resolution after switching, click the refresh button next to the device."
-
 msgid "只调整 Androws 游戏窗口，游戏内渲染分辨率不变。"
 msgstr "Only resizes the Androws game window; the in-game render resolution stays the same."
 
 msgid "以管理员身份重启"
 msgstr "Restart as Administrator"
-
-msgid "Androws 是管理员进程：若提示需要权限，请点「以管理员身份重启」，或关闭本程序后用「右键 → 以管理员身份运行」重新打开。"
-msgstr "Androws runs as administrator: if you get a permission error, click Restart as Administrator, or close this app and run it via right-click -> Run as administrator."
 
 msgid "贴合画面"
 msgstr "Fit to Picture"
@@ -136,12 +130,6 @@ msgstr "Clear the five daily records of {name}? The next run starts over."
 msgid "已重置 {name} 的今日记录"
 msgstr "Cleared the records of {name} for today"
 
-msgid "已把「{label}」对全部角色勾选"
-msgstr "Enabled {label} for every character"
-
-msgid "已把「{label}」对全部角色取消"
-msgstr "Disabled {label} for every character"
-
 msgid "演练模式"
 msgstr "Dry run"
 
@@ -150,3 +138,129 @@ msgstr "Only the chosen task changes; the other four stay as they are"
 
 msgid "游戏窗口尺寸"
 msgstr "Game window size"
+
+msgid "上"
+msgstr "Up"
+
+msgid "下"
+msgstr "Down"
+
+msgid "左"
+msgstr "Left"
+
+msgid "右"
+msgstr "Right"
+
+msgid "运行"
+msgstr "Run"
+
+msgid "刷图-自动刷本"
+msgstr "Farm - Auto Dungeon Run"
+
+msgid "城镇「委托」→ 每日玩法 → 勇者地下城 → 能源熔炉-普通，按疲劳循环刷；疲劳为 0 自动结束。"
+msgstr "Town - Commissions -> Daily -> Hero Dungeon -> Energy Furnace-Normal; loops until fatigue runs out."
+
+msgid "委托→每日玩法→勇地下城→能源熔炉-普通，循环刷到疲劳为 0"
+msgstr "Commissions -> Daily -> Hero Dungeon -> Energy Furnace-Normal, loop until fatigue is 0"
+
+msgid "运行任务"
+msgstr "Run Task"
+
+msgid "任务设置"
+msgstr "Task Settings"
+
+msgid "状态：读取中…"
+msgstr "Status: loading..."
+
+msgid "状态：还没读到刷本任务…"
+msgstr "Status: farm task not loaded yet..."
+
+msgid "状态：运行中…"
+msgstr "Status: running..."
+
+msgid "状态：未运行"
+msgstr "Status: not running"
+
+msgid "这个任务会真的进副本刷图，演练模式在下面的设置里单独控制。"
+msgstr "This task really enters the dungeon; dry-run is controlled separately below."
+
+msgid "没找到刷本任务"
+msgstr "Farm task not found"
+
+msgid "任务已经在运行了"
+msgstr "The task is already running"
+
+msgid "已开始运行「刷图-自动刷本」"
+msgstr "Started Farm - Auto Dungeon Run"
+
+msgid "进副本前把游戏右上角的「疲劳值燃烧」调成这个状态（开启＝疲劳消耗翻倍）"
+msgstr "Set Burn Fatigue (top right in game) to this before entering (on = double fatigue cost)"
+
+msgid "保留疲劳"
+msgstr "Keep Fatigue"
+
+msgid "剩余疲劳 ≤ 这个值就停。燃烧疲劳要至少 10 点才能开，所以默认留 10"
+msgstr "Stop when remaining fatigue <= this. Burn Fatigue needs at least 10, hence the default."
+
+msgid "目标副本"
+msgstr "Target Dungeon"
+
+msgid "要刷的副本名（左侧列表里显示的名字，默认能源熔炉）"
+msgstr "Dungeon name as shown in the left list (default Energy Furnace)"
+
+msgid "难度"
+msgstr "Difficulty"
+
+msgid "副本难度：普通 / 冒险 / 勇士"
+msgstr "Dungeon difficulty: Normal / Adventure / Warrior"
+
+msgid "最多刷几次"
+msgstr "Max Runs"
+
+msgid "最多刷几次；0 = 只受疲劳限制，刷到入场按钮变灰为止"
+msgstr "Max runs; 0 = fatigue only, until the Enter button greys out"
+
+msgid "单图超时（秒）"
+msgstr "Run Timeout (s)"
+
+msgid "单张图最长耗时（秒），超时按失败处理并尝试退出副本"
+msgstr "Longest time one dungeon may take (s); a timeout counts as failure and tries to leave"
+
+msgid "卡死判定（秒）"
+msgstr "Stuck Timeout (s)"
+
+msgid "画面连续多少秒没有变化就判定卡住，尝试脱困"
+msgstr "Seconds without any picture change before the run counts as stuck and tries to escape"
+
+msgid "技能冷却(秒)"
+msgstr "Skill Cooldown (s)"
+
+msgid "技能按下后大约多少秒不能再用；冷却中的技能会被跳过，避免空放"
+msgstr "Seconds a skill stays unusable; skills on cooldown are skipped instead of wasted"
+
+msgid "游戏按键"
+msgstr "Game Keys"
+
+msgid "按游戏里「技能键设置」的键位来绑：点一格、按一下游戏里现在用的键，立刻保存。"
+msgstr "Bind keys like the in-game Skill Key Settings: click a slot, press the key the game uses, saved instantly."
+
+msgid "恢复默认"
+msgstr "Restore Defaults"
+
+msgid "方向键"
+msgstr "Direction Keys"
+
+msgid "和游戏里一样摆成十字"
+msgstr "Laid out as a cross, like in game"
+
+msgid "技能键"
+msgstr "Skill Keys"
+
+msgid "默认对应游戏里 - ` [ 3 4 5 6 / Q W E R T X C / A S D F G B V"
+msgstr "Defaults match the in-game - ` [ 3 4 5 6 / Q W E R T X C / A S D F G B V"
+
+msgid "已把「{name}」绑到 {key}"
+msgstr "Bound {name} to {key}"
+
+msgid "已恢复默认键位"
+msgstr "Default keys restored"

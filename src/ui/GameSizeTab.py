@@ -51,6 +51,8 @@ class GameSizeTab(StyledTab):
     """一键把 Androws 游戏窗口调成常见分辨率。"""
 
     icon = Icon.GAME
+    #: 挂到左侧「开发」分组（见 src/ui/section_patch.py）
+    section = 'develop'
 
     @property
     def name(self):
