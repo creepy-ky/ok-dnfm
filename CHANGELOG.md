@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+## [1.6.4] - 2026-12-12
+
+### 修复
+
+- 换机器 / 换安装位置后找不到 Androws 的 adb.exe：adb 路径搜索扩展到注册表卸载项、`%LOCALAPPDATA%`、运行中的 Androws 进程目录和 `PATH`，仍然找不到时会打一条中文说明（可用 `DNFM_ADB_PATH` 手动指定）
+- 没选上设备时不再出现 `'NoneType' object is not subscriptable`：给 ok-script 的 `check_device_error` 补了判空，界面只会提示「未选择游戏」；设备刷新失败也只记一行原因，不再每 2 秒刷一次 traceback
+- 启动日志里会打一行 `androws: 使用 adb：<路径>`，方便定位用的是哪个 adb
+
 ## [1.6.3] - 2026-12-12
 
 ### 修复

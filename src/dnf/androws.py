@@ -20,6 +20,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import time
@@ -71,17 +72,126 @@ def _version_key(path):
 
 
 def find_adb():
-    """定位 Androws 自带的 adb.exe（按版本号取最新，可用环境变量 DNFM_ADB_PATH 覆盖）。"""
+    """定位 Androws 自带的 adb.exe（按版本号取最新，可用环境变量 DNFM_ADB_PATH 覆盖）。
+
+    除了 Androws 的默认安装目录，还会看环境变量里的 Program Files、其它盘符，以及
+    「Androws 正在运行时它自己的 exe 所在目录」——换台机器（装在 D 盘之外）时也能找到。
+    """
     override = os.getenv('DNFM_ADB_PATH')
     if override and os.path.isfile(override):
         return override
+    patterns = list(_ADB_GLOBS)
+    for root in {os.environ.get('ProgramFiles'), os.environ.get('ProgramFiles(x86)')}:
+        if root:
+            patterns.append(os.path.join(root, 'Tencent', 'Androws', 'Application', '*', 'adb.exe'))
+    for drive in ('C:', 'D:', 'E:', 'F:', 'G:'):
+        patterns.append(drive + r'\Program Files\Tencent\Androws\Application\*\adb.exe')
+        patterns.append(drive + r'\Program Files (x86)\Tencent\Androws\Application\*\adb.exe')
+        patterns.append(drive + r'\Tencent\Androws\Application\*\adb.exe')
     candidates = []
-    for pattern in _ADB_GLOBS:
+    for pattern in patterns:
         candidates.extend(p for p in glob.glob(pattern) if os.path.isfile(p))
     if not candidates:
+        candidates.extend(_adb_from_running_androws())
+    if not candidates:
+        candidates.extend(_adb_from_registry())
+    if not candidates:
+        local = os.environ.get('LOCALAPPDATA')
+        if local:
+            for pattern in (r'Programs\Androws\Application\*\adb.exe',
+                            r'Androws\Application\*\adb.exe'):
+                candidates.extend(p for p in glob.glob(os.path.join(local, pattern)) if os.path.isfile(p))
+    if not candidates:
+        system_adb = shutil.which('adb')
+        if system_adb:
+            return system_adb
         raise FileNotFoundError(
-            '未找到 Androws 自带的 adb.exe，请确认腾讯 Androws 模拟器已安装（可用 DNFM_ADB_PATH 指定）')
+            '未找到 Androws 自带的 adb.exe（已查 DNFM_ADB_PATH、Program Files、各盘 Tencent 目录、'
+            '运行中的 Androws 进程、注册表、LOCALAPPDATA、PATH）。如果这台机器用的是别的模拟器，'
+            '请设置环境变量 DNFM_ADB_PATH 指向它的 adb.exe')
     return max(candidates, key=_version_key)
+
+
+def _adb_from_registry():
+    """从注册表卸载项里找 Androws 的安装目录（换机器时路径千奇百怪，注册表最靠谱）。"""
+    try:
+        import winreg
+    except ImportError:
+        return []
+    roots = (
+        (winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'),
+        (winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall'),
+        (winreg.HKEY_CURRENT_USER, r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'),
+    )
+    found = []
+    for hkey, sub in roots:
+        try:
+            with winreg.OpenKey(hkey, sub) as key:
+                count = winreg.QueryInfoKey(key)[0]
+                for index in range(count):
+                    try:
+                        name = winreg.EnumKey(key, index)
+                        with winreg.OpenKey(key, name) as entry:
+                            display = _reg_str(entry, 'DisplayName')
+                            if 'androws' not in (display or '').lower():
+                                continue
+                            location = _reg_str(entry, 'InstallLocation') or ''
+                            icon = _reg_str(entry, 'DisplayIcon') or ''
+                            for base in (location, os.path.dirname(icon.strip('"'))) if location or icon else ():
+                                if not base or not os.path.isdir(base):
+                                    continue
+                                parent = os.path.dirname(base)
+                                for root in (base, parent):
+                                    for pattern in ('adb.exe', r'*\adb.exe', r'*\*\adb.exe'):
+                                        found.extend(
+                                            p for p in glob.glob(os.path.join(root, pattern))
+                                            if os.path.isfile(p))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return found
+
+
+def _reg_str(key, name):
+    try:
+        import winreg
+
+        value, _type = winreg.QueryValueEx(key, name)
+        return str(value)
+    except (OSError, ImportError):
+        return ''
+
+
+def _adb_from_running_androws():
+    """从正在运行的 AndrowsVfs / Androws 进程的 exe 路径反推 adb.exe 位置。"""
+    found = []
+    try:
+        import psutil
+
+        for proc in psutil.process_iter(['name', 'exe']):
+            info = proc.info or {}
+            name = (info.get('name') or '').lower()
+            if not name.startswith('androws'):
+                continue
+            exe = info.get('exe') or ''
+            if not exe:
+                continue
+            base = os.path.dirname(exe)
+            for pattern in ('adb.exe', r'*\\adb.exe', r'*\\*\\adb.exe', r'*\\*\\*\\adb.exe'):
+                found.extend(p for p in glob.glob(os.path.join(base, pattern)) if os.path.isfile(p))
+    except Exception:  # noqa: BLE001 - 探测失败就退回默认路径
+        return []
+    return found
+
+
+def _adb_path_or_none():
+    """``adb_path()`` 的安全版本：找不到 adb 时返回 None 并记一条日志，绝不抛异常。"""
+    try:
+        return adb_path()
+    except FileNotFoundError as exc:
+        _log(str(exc))
+        return None
 
 
 def adb_path():
@@ -91,6 +201,9 @@ def adb_path():
         return cached
     path = find_adb()
     adb_path._cached = path
+    if not getattr(adb_path, '_logged', False):
+        adb_path._logged = True
+        _log(f'使用 adb：{path}')
     return path
 
 
@@ -174,8 +287,11 @@ def listening_ports():
 
 def adb_devices(port, timeout=10.0):
     """``adb -P <port> devices`` 的结果：[(serial, state), ...]。"""
+    exe = _adb_path_or_none()
+    if not exe:
+        return []
     devices = []
-    for line in _run_text([adb_path(), '-P', str(port), 'devices'], timeout=timeout).splitlines()[1:]:
+    for line in _run_text([exe, '-P', str(port), 'devices'], timeout=timeout).splitlines()[1:]:
         parts = line.split()
         if len(parts) >= 2:
             devices.append((parts[0], parts[1]))
@@ -228,8 +344,11 @@ def guest_candidates():
 
 
 def _has_dnf(port, serial):
+    exe = _adb_path_or_none()
+    if not exe:
+        return False
     text = _run_text(
-        [adb_path(), '-P', str(port), '-s', serial, 'shell', f'pm path {DNF_PACKAGE}'], timeout=10.0)
+        [exe, '-P', str(port), '-s', serial, 'shell', f'pm path {DNF_PACKAGE}'], timeout=10.0)
     return 'package:' in text
 
 
@@ -238,18 +357,21 @@ def connect_guest(port):
 
     只在 5555 真的连得上、而且连上之后确认装了 DNF 才保留设备，避免留下不相干的设备。
     """
+    exe = _adb_path_or_none()
+    if not exe:
+        return False
     for host in guest_candidates():
         if not _tcp_open(host, GUEST_ADB_PORT):
             continue
         address = f'{host}:{GUEST_ADB_PORT}'
-        _run_text([adb_path(), '-P', str(port), 'connect', address], timeout=10.0)
+        _run_text([exe, '-P', str(port), 'connect', address], timeout=10.0)
         online = [serial for serial, state in adb_devices(port) if state == 'device']
         if address not in online:
             continue
         if _has_dnf(port, address):
             _log(f'adb 没有自动挂载设备，已手动连接 {address}')
             return True
-        _run_text([adb_path(), '-P', str(port), 'disconnect', address], timeout=8.0)
+        _run_text([exe, '-P', str(port), 'disconnect', address], timeout=8.0)
     return False
 
 
@@ -330,7 +452,7 @@ def discover_port(force=False):
 
 
 def new_adb_client(force_port_discovery=False):
-    """创建指向当前 Androws adb server 的 adbutils 客户端。"""
+    """创建指向当前 Androws adb server 的 adbutils 客户端（找不到 adb 时抛 FileNotFoundError）。"""
     import adbutils
 
     # 必须让 adbutils 使用 Androws 自带的 adb 客户端：客户端/服务端版本不一致时，
@@ -338,6 +460,17 @@ def new_adb_client(force_port_discovery=False):
     os.environ['ADBUTILS_ADB_PATH'] = adb_path()
     port = discover_port(force=force_port_discovery) or DEFAULT_ADB_PORT
     return adbutils.AdbClient(host='127.0.0.1', port=port, socket_timeout=4)
+
+
+def new_adb_client_or_none(force_port_discovery=False):
+    """``new_adb_client`` 的安全版本：找不到 adb / 建客户端失败时返回 None 并记日志。"""
+    try:
+        return new_adb_client(force_port_discovery=force_port_discovery)
+    except FileNotFoundError as exc:
+        _log(str(exc))
+    except Exception as exc:  # noqa: BLE001 - adb 不可用不能打断设备刷新
+        _log(f'创建 adb 客户端失败：{exc!r}')
+    return None
 
 
 def server_alive(port=None):
@@ -356,9 +489,12 @@ def ensure_server(timeout=15.0):
     if port:
         _autoconnect(port)
         return port
+    exe = _adb_path_or_none()
+    if not exe:
+        return None
     try:
         subprocess.Popen(
-            [adb_path(), '-P', str(DEFAULT_ADB_PORT), 'start-server'],
+            [exe, '-P', str(DEFAULT_ADB_PORT), 'start-server'],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
@@ -430,8 +566,10 @@ def stale_server_decision(now, since, last_restart, emulator_running,
 def restart_adb_server(port=None, wait=6.0):
     """重启僵死的 adb server 并等设备回来（成功返回 True）。"""
     port = port or _PORT_STATE.get('port') or DEFAULT_ADB_PORT
-    adb = adb_path()
+    adb = _adb_path_or_none()
     _SERVER_RESTART['ts'] = time.time()
+    if not adb:
+        return False
     for args in (['kill-server'], ['start-server']):
         try:
             subprocess.run(
@@ -455,7 +593,24 @@ def restart_adb_server(port=None, wait=6.0):
 
 
 def pick_device(client):
-    """挑选 DNF 手游所在的设备：优先首选 serial，否则第一个已安装 DNF 的设备。"""
+    """挑选 DNF 手游所在的设备：优先首选 serial，否则第一个已安装 DNF 的设备。
+
+    任何一步失败（找不到 adb、server 不可用、设备查询异常）都返回 ``None``，
+    绝不向调用方抛异常——设备刷新跑在 ok-script 的循环里，抛异常会让界面卡在
+    「未选择游戏」且每次刷新都刷一条错误日志。
+    """
+    if client is None:
+        return None
+    try:
+        return _pick_device(client)
+    except FileNotFoundError as exc:
+        _log(str(exc))
+    except Exception as exc:  # noqa: BLE001 - 刷新失败不该打断整个应用
+        _log(f'挑选 adb 设备失败：{exc!r}')
+    return None
+
+
+def _pick_device(client):
     ensure_server()
     devices = _list_devices(client)
     if not devices:
@@ -592,7 +747,9 @@ def discover_display_id(client=None, device=None, force=False):
     if not force and _DISPLAY_STATE.get('id') is not None:
         return _DISPLAY_STATE['id']
     if client is None:
-        client = new_adb_client()
+        client = new_adb_client_or_none()
+    if client is None:
+        return None
     if device is None:
         device = pick_device(client)
     if device is None:
@@ -656,7 +813,9 @@ def current_frame_size(client=None, device=None, force=False):
     if not force and _FRAME_SIZE.get('size'):
         return _FRAME_SIZE['size']
     if client is None:
-        client = new_adb_client()
+        client = new_adb_client_or_none()
+    if client is None:
+        return None
     if device is None:
         device = pick_device(client)
     if device is None:
@@ -677,34 +836,41 @@ def _patch_device_manager():
         if self._adb is None:
             with self._adb_lock:
                 if self._adb is None:
-                    self._adb = new_adb_client()
+                    self._adb = new_adb_client_or_none()
         return self._adb
 
     def refresh_phones(self, current=False):
-        if self.adb_capture_config is None:
-            return
-        device = pick_device(self.adb)
-        if device is None:
-            # 模拟器刚重启时 adb server 的端口会变，换一个 client 重新探测一次
-            with self._adb_lock:
-                self._adb = new_adb_client(force_port_discovery=True)
+        # 设备刷新跑在 ok-script 的循环里：这里抛任何异常都会让界面卡在「未选择游戏」，
+        # 而且每 2 秒刷一条错误日志。所以整段兜住，失败就安静等下轮刷新。
+        try:
+            if self.adb_capture_config is None:
+                return
             device = pick_device(self.adb)
-        if device is None:
-            return
-        imei = PREFERRED_SERIAL
-        if current:
-            preferred = self.get_preferred_device()
-            if preferred is not None and preferred.get('imei') != imei:
+            if device is None:
+                # 模拟器刚重启时 adb server 的端口会变，换一个 client 重新探测一次
+                with self._adb_lock:
+                    self._adb = new_adb_client_or_none(force_port_discovery=True)
+                device = pick_device(self.adb)
+            if device is None:
                 return
-        for existing in self.device_dict.values():
-            if existing.get('adb_imei') == imei:
-                return
-        width, height = self.get_resolution(device)
-        self.device_dict[imei] = {
-            'address': device.serial, 'device': 'adb', 'connected': True, 'imei': imei,
-            'nick': 'Androws', 'player_id': -1,
-            'resolution': f'{width}x{height}', 'adb_imei': imei,
-        }
+            imei = PREFERRED_SERIAL
+            if current:
+                preferred = self.get_preferred_device()
+                if preferred is not None and preferred.get('imei') != imei:
+                    return
+            for existing in self.device_dict.values():
+                if existing.get('adb_imei') == imei:
+                    return
+            width, height = self.get_resolution(device)
+            self.device_dict[imei] = {
+                'address': device.serial, 'device': 'adb', 'connected': True, 'imei': imei,
+                'nick': 'Androws', 'player_id': -1,
+                'resolution': f'{width}x{height}', 'adb_imei': imei,
+            }
+        except Exception as exc:  # noqa: BLE001 - 刷新失败不能打断设备发现
+            # 只打一行 type+message：ok 的 do_refresh 也会打 traceback，两处都出错时
+            # 日志里真正有用的就是这一句原因。
+            _log(f'刷新设备失败：{type(exc).__name__}: {exc}')
 
     def do_screencap(self, device=None):
         # 1920x1080 时一次 screencap 要 ~0.5s（模拟器侧 PNG 编码），而任务的等待循环会
@@ -724,7 +890,7 @@ def _patch_device_manager():
         if frame is None:
             # 模拟器重启后端口和 display id 都可能变：重建 client 重新探测再抓一次
             with self._adb_lock:
-                self._adb = new_adb_client(force_port_discovery=True)
+                self._adb = new_adb_client_or_none(force_port_discovery=True)
             device = pick_device(self.adb)
             if device is None:
                 return None
@@ -805,10 +971,46 @@ def _patch_adb_interaction():
     return cv2
 
 
+def guard_check_device_error(original):
+    """包装 ok 的 ``StartController.check_device_error``。
+
+    ok-script 的这个方法先取 ``device['nick']`` 再判断 ``if not device``，所以一个设备都
+    没选上时会抛 ``TypeError: 'NoneType' object is not subscriptable``，用户只能看到这句
+    玄学错误。这里先判空，给出「没有选择游戏」的正常提示。
+    """
+
+    def check_device_error(self):
+        from ok import og
+
+        try:
+            device = og.device_manager.get_preferred_device()
+        except Exception:  # noqa: BLE001 - 取设备失败就当成没设备
+            device = None
+        if not device:
+            return self.tr('No game selected!')
+        return original(self)
+
+    check_device_error._dnf_guarded = True
+    return check_device_error
+
+
+def _patch_start_controller():
+    from ok.core.start_controller import StartController
+
+    current = StartController.check_device_error
+    if getattr(current, '_dnf_guarded', False):
+        return
+    StartController.check_device_error = guard_check_device_error(current)
+
+
 def install():
     """打上 Androws 适配补丁，可重复调用。"""
     if getattr(install, '_installed', False):
         return
     _patch_device_manager()
     _patch_adb_interaction()
+    try:
+        _patch_start_controller()
+    except Exception as exc:  # noqa: BLE001 - ok 版本差异不该让应用起不来
+        _log(f'补丁 StartController 失败：{exc!r}')
     install._installed = True
