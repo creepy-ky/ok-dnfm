@@ -46,6 +46,8 @@ failing on a black frame.
   (cached in `configs/display.json`; set `DNFM_DISPLAY_ID` to pin it)
 - adb server port is auto-detected (Androws may change it on every restart); the detected port is
   cached in `configs/adb_port.json`, set `DNFM_ADB_PORT` to pin it. Device serial is usually `emulator-5554`
+- if the adb server survives an emulator restart but keeps reporting an empty device list (the previous
+  `adb` daemon still owns the port), the app waits 20 s and then restarts that server automatically
 - the Display Settings page needs this program to run **as administrator** (Androws is an elevated
   process); the page has a "Restart as administrator" button
 

@@ -186,6 +186,10 @@ def adb_devices(port, timeout=10.0):
 GUEST_ADB_PORT = 5555
 #: 手动 adb connect 的节流状态：设备列表为空时最多每 5s 尝试一次，别把刷新拖慢
 _CONNECT_STATE = {'ts': 0.0}
+#: 「server 活着但设备为空」的起始时间 / 上次重启 server 的时间 / 模拟器进程探测缓存
+_EMPTY_STATE = {'since': 0.0}
+_SERVER_RESTART = {'ts': 0.0}
+_EMULATOR_PROBE = {'ts': 0.0, 'value': None}
 _CONNECT_INTERVAL = 5.0
 
 
@@ -373,22 +377,105 @@ def ensure_server(timeout=15.0):
     return None
 
 
+def _list_devices(client):
+    try:
+        return list(client.iter_device())
+    except Exception:
+        return []
+
+
+def androws_running():
+    """Androws 模拟器进程是否在跑（用于判断「要不要救 adb」）。结果缓存 10s。"""
+    now = time.time()
+    if _EMULATOR_PROBE['value'] is not None and now - _EMULATOR_PROBE['ts'] < 10:
+        return _EMULATOR_PROBE['value']
+    value = False
+    try:
+        import psutil
+
+        for proc in psutil.process_iter(['name']):
+            name = (proc.info.get('name') or '').lower()
+            if name in ('androws.exe', 'androwsfg.exe', 'androwssvr.exe'):
+                value = True
+                break
+    except Exception:
+        try:
+            tasklist = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'tasklist.exe')
+            value = 'Androws' in _run_text([tasklist, '/FI', 'IMAGENAME eq Androws.exe', '/NH'])
+        except Exception:
+            value = False
+    _EMULATOR_PROBE.update({'ts': now, 'value': value})
+    return value
+
+
+def stale_server_decision(now, since, last_restart, emulator_running,
+                          grace=20.0, interval=60.0):
+    """要不要因为「server 活着但没设备」重启 adb server。
+
+    返回 ``(should_restart, new_since)``。``since`` 是设备列表开始变空的时间戳（0 表示
+    还没记录过）；第一次发现为空只记录时间，持续 ``grace`` 秒仍为空才动手，避免跟正在
+    启动中的模拟器抢 adb；两次重启之间至少隔 ``interval`` 秒。
+    """
+    if not since:
+        return False, now
+    if now - since < grace:
+        return False, since
+    if last_restart and now - last_restart < interval:
+        return False, since
+    if not emulator_running:
+        return False, since
+    return True, since
+
+
+def restart_adb_server(port=None, wait=6.0):
+    """重启僵死的 adb server 并等设备回来（成功返回 True）。"""
+    port = port or _PORT_STATE.get('port') or DEFAULT_ADB_PORT
+    adb = adb_path()
+    _SERVER_RESTART['ts'] = time.time()
+    for args in (['kill-server'], ['start-server']):
+        try:
+            subprocess.run(
+                [adb, '-P', str(port)] + args, timeout=8,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if args[0] == 'kill-server':
+            time.sleep(0.8)
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        if adb_handshake(port, timeout=0.6) and any(
+                state == 'device' for _, state in adb_devices(port, timeout=6.0)):
+            _EMPTY_STATE['since'] = 0.0
+            _log(f'androws: adb server（端口 {port}）僵死了，重启后设备回来了')
+            return True
+        time.sleep(0.4)
+    return False
+
+
 def pick_device(client):
     """挑选 DNF 手游所在的设备：优先首选 serial，否则第一个已安装 DNF 的设备。"""
     ensure_server()
-    try:
-        devices = list(client.iter_device())
-    except Exception:
-        return None
+    devices = _list_devices(client)
     if not devices:
         # daemon 在、设备却没挂上来（模拟器重启后很常见）：手动连一次虚拟机再看
         if _autoconnect(_PORT_STATE.get('port') or DEFAULT_ADB_PORT):
-            try:
-                devices = list(client.iter_device())
-            except Exception:
-                return None
+            devices = _list_devices(client)
+    if not devices:
+        port = _PORT_STATE.get('port') or DEFAULT_ADB_PORT
+        if adb_handshake(port):
+            should_restart, since = stale_server_decision(
+                time.time(), _EMPTY_STATE['since'], _SERVER_RESTART['ts'], androws_running()
+            )
+            _EMPTY_STATE['since'] = since
+            if should_restart and restart_adb_server(port):
+                devices = _list_devices(client)
+        else:
+            _EMPTY_STATE['since'] = 0.0
     if not devices:
         return None
+    _EMPTY_STATE['since'] = 0.0
     for device in devices:
         if device.serial == PREFERRED_SERIAL:
             return device

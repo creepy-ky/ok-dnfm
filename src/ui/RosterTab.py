@@ -145,6 +145,9 @@ class RosterTab(StyledTab):
         row_layout.addWidget(delete)
         return row
 
+    def _toast(self, message, tone='neutral'):
+        show_toast(self, message, tone=tone)
+
     def _render(self):
         self._clear_body()
         if not self.rows:
@@ -179,18 +182,18 @@ class RosterTab(StyledTab):
             with open(BUILTIN_ROSTER, 'r', encoding='utf-8') as file:
                 data = json.load(file)
         except (OSError, ValueError) as error:  # noqa: BLE001 - 读不到就提示一下
-            show_toast(f'读不到内置默认名单：{error}')
+            self._toast(f'读不到内置默认名单：{error}')
             return
         characters = data.get('characters') if isinstance(data, dict) else None
         if not characters:
-            show_toast('内置默认名单是空的')
+            self._toast('内置默认名单是空的')
             return
         self.rows = [{'original': str(item.get('name') or '').strip(),
                       'name': str(item.get('name') or '').strip(),
                       'widget': None} for item in characters]
         self.banner.setVisible(False)
         self._render()
-        show_toast(f'已载入内置默认名单（{len(self.rows)} 个），点「保存」才会生效')
+        self._toast(f'已载入内置默认名单（{len(self.rows)} 个），点「保存」才会生效')
 
     def add_row(self):
         self._sync_from_edits()
@@ -212,14 +215,14 @@ class RosterTab(StyledTab):
             self._render()
             name = (removed.get('name') or '').strip()
             if name:
-                show_toast(f'已移出「{name}」（点「保存」才会落盘）')
+                self._toast(f'已移出「{name}」（点「保存」才会落盘）')
 
     def save(self):
         self._sync_from_edits()
         names = [entry['name'] for entry in self.rows]
         _, error = daily_state.normalize_roster_names(names)
         if error:
-            show_toast(error)
+            self._toast(error)
             return
         # 保留「行原名 → 新名」的对应关系，让「角色设置」里的勾选跟着名字走
         renames = {}
@@ -231,10 +234,10 @@ class RosterTab(StyledTab):
         try:
             payload = daily_state.save_roster(names, renames=renames)
         except ValueError as error:  # noqa: BLE001 - 校验失败直接提示
-            show_toast(str(error))
+            self._toast(str(error))
             return
         except OSError as error:  # noqa: BLE001 - 写盘失败（文件被占用等）
-            show_toast(f'保存名单失败：{error}')
+            self._toast(f'保存名单失败：{error}')
             return
         self.rows = [{'original': character['name'], 'name': character['name'], 'widget': None}
                      for character in daily_state.load_roster()]
@@ -242,9 +245,9 @@ class RosterTab(StyledTab):
         synced = self._notify_pages()
         self.banner.setVisible(True)
         if synced:
-            show_toast(f'已保存 {payload["total"]} 个角色，其它页面已按新名单刷新', tone='success')
+            self._toast(f'已保存 {payload["total"]} 个角色，其它页面已按新名单刷新', tone='success')
         else:
-            show_toast(f'已保存 {payload["total"]} 个角色', tone='success')
+            self._toast(f'已保存 {payload["total"]} 个角色', tone='success')
 
     def _notify_pages(self):
         """让已经打开的页面重读名单（角色进度 / 角色设置 / 以后加的同类页面）。"""

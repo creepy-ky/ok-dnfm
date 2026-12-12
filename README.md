@@ -43,6 +43,8 @@
   （结果写在 `configs/display.json`，需要固定时设环境变量 `DNFM_DISPLAY_ID`）
 - adb server 端口**自动探测**（Androws 每次重启都可能换端口），设备 serial 一般为 `emulator-5554`；
   探测结果写在 `configs/adb_port.json`，需要固定时设环境变量 `DNFM_ADB_PORT`
+- 模拟器重启后如果 adb server 还活着却一直返回空设备列表（上一轮的 `adb` 守护进程占着端口），
+  程序会等 20 秒仍未拿到设备就自动重启该 server 把设备接回来，界面上不用做任何操作
 - 「显示设置」调整 Androws 游戏窗口需要**以管理员身份运行**本程序（Androws 是管理员进程），
   界面里有「以管理员身份重启」按钮
 

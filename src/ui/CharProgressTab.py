@@ -424,7 +424,7 @@ class CharProgressTab(StyledTab):
                        ok_text='标记完成'):
             return
         if not daily_state.mark_character_done(index):
-            show_toast('没有可标记的角色', tone='error')
+            show_toast(self, '没有可标记的角色', tone='error')
             return
         self.refresh()
         show_toast(self, f'已把 {name} 标记为五项全完成', tone='success')
