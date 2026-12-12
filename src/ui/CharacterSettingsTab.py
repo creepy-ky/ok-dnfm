@@ -180,6 +180,11 @@ class CharacterSettingsTab(StyledTab):
         self.body_layout.addStretch(1)
         self._update_summary()
 
+    def reload_roster(self):
+        """名单被「开发 → 角色名单」改过之后，由那边直接调用来重建勾选行。"""
+
+        self.refresh()
+
     def _update_summary(self):
         total = len(self._boxes)
         full = sum(1 for boxes in self._boxes.values() if all(box.isChecked() for box in boxes.values()))

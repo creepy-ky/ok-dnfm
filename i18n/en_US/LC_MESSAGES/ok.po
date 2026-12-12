@@ -153,3 +153,81 @@ msgstr "Right"
 
 msgid "运行"
 msgstr "Run"
+
+msgid "角色名单"
+msgstr "Character roster"
+
+
+msgid "重新读取"
+msgstr "Reload"
+
+msgid "保存"
+msgstr "Save"
+
+msgid "新增角色"
+msgstr "Add character"
+
+msgid "恢复内置默认"
+msgstr "Restore built-in defaults"
+
+msgid "上移"
+msgstr "Move up"
+
+msgid "下移"
+msgstr "Move down"
+
+msgid "删除"
+msgstr "Delete"
+
+msgid "角色昵称（游戏里选角面板显示的名字）"
+msgstr "Character name (as shown on the in-game character select panel)"
+
+msgid "名单是空的，点右上角「新增角色」加一个"
+msgstr "The roster is empty - use Add character above to add one"
+
+msgid "读不到内置默认名单：{error}"
+msgstr "Could not read the built-in default roster: {error}"
+
+msgid "内置默认名单是空的"
+msgstr "The built-in default roster is empty"
+
+msgid "已载入内置默认名单（{count} 个），点「保存」才会生效"
+msgstr "Loaded the built-in default roster ({count} entries); click Save to apply"
+
+msgid "已移出「{name}」（点「保存」才会落盘）"
+msgstr "Removed "{name}" (click Save to write it to disk)"
+
+
+msgid "保存名单失败：{error}"
+msgstr "Failed to save the roster: {error}"
+
+
+msgid "标记完成"
+msgstr "Mark done"
+
+msgid "把选中的角色五项日常直接记为已完成（只改进度表，不动游戏）"
+msgstr "Record all five dailies of the selected character as done (progress table only, the game is untouched)"
+
+msgid "标记当前角色完成"
+msgstr "Mark this character as done"
+
+msgid "把 {name} 的五项日常都记成已完成？\n只改进度表，不会操作游戏。"
+msgstr "Record all five dailies of {name} as done?\nOnly the progress table changes; the game is not touched."
+
+msgid "已把 {name} 标记为五项全完成"
+msgstr "Marked {name} as fully done"
+
+msgid "没有可标记的角色"
+msgstr "No character to mark"
+
+msgid "这里的顺序就是批量任务扫角色的顺序。保存后会立刻重读名单，「角色进度」「角色设置」跟着刷新；正在运行的任务也是按最新名单匹配昵称。"
+msgstr "This order is the order the batch tasks scan characters. Saving reloads the roster at once: Character progress and Character settings refresh with it, and running tasks match nicknames against the latest roster."
+
+msgid "名单已保存并重新读取：角色进度、角色设置已按新名单刷新，不需要重启软件。"
+msgstr "Roster saved and reloaded: Character progress and Character settings already use the new roster, no restart needed."
+
+msgid "已保存 {total} 个角色，其它页面已按新名单刷新"
+msgstr "Saved {total} characters and refreshed the other pages"
+
+msgid "已保存 {total} 个角色"
+msgstr "Saved {total} characters"

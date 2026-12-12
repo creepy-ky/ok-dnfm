@@ -134,6 +134,112 @@ def reset_daily_choices():
     return choices
 
 
+def roster_write_path():
+    """编辑后的名单写哪儿。
+
+    ``roster_file()`` 可能指向随仓库分发的 ``assets/characters.json``（全新克隆、用户还没
+    建过 ``configs/characters.json`` 时），往那里写会弄脏仓库；这种情况一律写到
+    ``configs/characters.json``——它在 ``roster_file()`` 里的优先级比 assets 高。
+    """
+    path = roster_file()
+    configs = os.path.abspath(os.path.join(app_root(), 'configs'))
+    if os.path.abspath(os.path.dirname(path)) == configs:
+        return path
+    return _config_path('characters.json')
+
+
+def normalize_roster_names(names):
+    """把界面送上来的昵称列表收拾干净：去空白、去空行，重名直接报错。
+
+    返回 ``(昵称列表, 错误信息)``，错误信息为 ``None`` 表示校验通过。
+    """
+    cleaned = []
+    seen = {}
+    for raw in names:
+        name = str(raw or '').strip()
+        if not name:
+            continue
+        if name in seen:
+            return cleaned, f'角色昵称重复：{name}'
+        seen[name] = True
+        cleaned.append(name)
+    if not cleaned:
+        return cleaned, '至少要保留一个角色'
+    return cleaned, None
+
+
+def save_roster(names, renames=None):
+    """保存角色名单（界面「角色名单」页用）。
+
+    * 序号按 1..N 重排，写进 :func:`roster_write_path`；
+    * ``renames`` 是 ``{旧昵称: 新昵称}``，用来把「角色设置」里按昵称保存的勾选跟着搬家，
+      否则改个名字勾选就丢了；
+    * 每日完成状态是按序号存的，按昵称重新映射一遍，改顺序不会让进度错位。
+    """
+    cleaned, error = normalize_roster_names(names)
+    if error:
+        raise ValueError(error)
+
+    old_roster = load_roster()
+    payload = {
+        'total': len(cleaned),
+        'characters': [{'index': position, 'name': name} for position, name in enumerate(cleaned, 1)],
+    }
+    _write_json(roster_write_path(), payload)
+
+    if renames:
+        choices = load_daily_choices()
+        moved = False
+        for old_name, new_name in renames.items():
+            if not old_name or not new_name or old_name == new_name:
+                continue
+            if old_name in choices:
+                choices[new_name] = choices.pop(old_name)
+                moved = True
+        if moved:
+            save_daily_choices(choices)
+
+    _remap_state_after_roster_change(old_roster, cleaned)
+    write_progress_markdown()
+    return payload
+
+
+def _remap_state_after_roster_change(old_roster, new_names):
+    """名单顺序变了以后，把 ``dnf_state.json`` 里按序号存的完成记录挪到新序号上。"""
+
+    old_index_by_name = {item['name']: item['index'] for item in old_roster if item.get('name')}
+    new_index_by_name = {name: position for position, name in enumerate(new_names, 1)}
+    if old_index_by_name == new_index_by_name:
+        return
+
+    state = load_state()
+    chars = state.get('chars') or {}
+    remapped = {}
+    for key, value in chars.items():
+        try:
+            index = int(key)
+        except (TypeError, ValueError):
+            continue
+        name = next((item_name for item_name, item_index in old_index_by_name.items()
+                     if item_index == index), None)
+        new_index = new_index_by_name.get(name, index)
+        remapped[str(new_index)] = value
+
+    current = state.get('current')
+    if current is not None:
+        try:
+            current_name = next((item_name for item_name, item_index in old_index_by_name.items()
+                                 if item_index == int(current)), None)
+        except (TypeError, ValueError):
+            current_name = None
+        if current_name in new_index_by_name:
+            state['current'] = new_index_by_name[current_name]
+
+    if remapped != chars:
+        state['chars'] = remapped
+        save_state(state)
+
+
 def _read_json(path, default):
     try:
         with open(path, 'r', encoding='utf-8') as file:
@@ -264,6 +370,21 @@ def reset_character(index):
     state = load_state()
     state['chars'][str(index)] = {}
     save_state(state)
+
+
+def mark_character_done(index, reason='手动标记完成'):
+    """把一个角色的五项日常全部标成已完成（进度页一键补记，不碰游戏）。"""
+    if index is None:
+        return False
+    state = load_state()
+    entry = state['chars'].setdefault(str(index), {})
+    for kind in KINDS:
+        entry[kind] = True
+        if reason:
+            entry[f'{kind}_reason'] = reason
+    save_state(state)
+    write_progress_markdown()
+    return True
 
 
 def reset_all_characters():

@@ -94,7 +94,9 @@ The GUI sidebar has custom pages under Game and Develop:
   index, done count, auto-scrolled to the current character) and the selected character's five items on
   the right (reason + status + Reset this character). Data comes from `configs/dnf_state.json` (cleared
   automatically on a new day); "Reset all characters" clears every record after confirmation and the
-  detail card can clear just the selected one; "Open Progress File" opens `configs/char_progress.md`.
+  detail card can clear just the selected one; "Open Progress File" opens `configs/char_progress.md`;
+  the selected character also has "Mark done" to record all five at once (asks first, only touches the
+  progress table, reason is stored as "手动标记完成").
 - **Character Settings**: five checkboxes per character; a click is saved immediately to
   `configs/character_daily.json` (keyed by nickname). "Bulk by task" picks one daily and "Check all /
   Uncheck all" touches only that one (the other four stay as they are); the header's "Select all /
@@ -106,6 +108,15 @@ The GUI sidebar has custom pages under Game and Develop:
   first). Only the window size changes, never the in-game render resolution.
   Androws runs as administrator, so this program must too - the page has a "Restart as administrator"
   button (needs `pywin32`, installed with ok-script).
+- **Character roster** (Develop): rename, add, delete and reorder the characters - the roster feeds
+  everything else (batch scan order, the checkbox rows of Character Settings, the Character Progress
+  list). Each row has Move up / Move down / Delete, the card header has Add character / Restore
+  built-in defaults, and the page header has Reload / Save. Saving writes `configs/characters.json`
+  (indices renumbered 1..N), moves the nickname-keyed selections in `configs/character_daily.json`
+  along with any rename and remaps the index-keyed records in `configs/dnf_state.json` by nickname,
+  so reordering never shifts today's progress. **Saving reloads the roster immediately**: the other
+  pages (Character Progress, Character Settings) are rebuilt on the spot and running tasks match
+  nicknames against the latest roster, so no restart is needed.
 
 The UI uses an ok-bd2 styled palette: `src/ui/style/` holds the colour tokens (both light and dark are
 overridden), QSS, the MiSans font (`assets/fonts/`, shipped in the repo) and common widgets;

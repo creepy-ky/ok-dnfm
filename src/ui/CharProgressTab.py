@@ -214,6 +214,11 @@ class CharProgressTab(StyledTab):
         head.addLayout(text, 1)
         self.detail_pill = Pill('未开始')
         head.addWidget(self.detail_pill, 0, Qt.AlignmentFlag.AlignTop)
+        self.detail_done_button = Button('标记完成', icon='check', variant='subtle', size='small')
+        self.detail_done_button.setEnabled(False)
+        self.detail_done_button.setToolTip('把选中的角色五项日常直接记为已完成（只改进度表，不动游戏）')
+        self.detail_done_button.clicked.connect(self._mark_selected)
+        head.addWidget(self.detail_done_button, 0, Qt.AlignmentFlag.AlignTop)
         self.detail_reset_button = Button('重置当前角色记录', icon='reset', variant='subtle', size='small')
         self.detail_reset_button.setEnabled(False)
         self.detail_reset_button.clicked.connect(self._reset_selected)
@@ -334,6 +339,8 @@ class CharProgressTab(StyledTab):
         if hasattr(self, 'detail_reset_button'):
             # 没有角色可重置时按钮变灰，避免点了没反应
             self.detail_reset_button.setEnabled(self._selected_index is not None)
+        if hasattr(self, 'detail_done_button'):
+            self.detail_done_button.setEnabled(self._selected_index is not None)
         for row_index, step in self._rows_by_index.items():
             step.set_selected(row_index == self._selected_index)
         if self._selected_index is not None:
@@ -404,6 +411,28 @@ class CharProgressTab(StyledTab):
         daily_state.reset_character(int(self._selected_index))
         self.refresh()
         show_toast(self, f'已重置 {name} 的今日记录', tone='success')
+
+    def _mark_selected(self):
+        """把选中的角色一键记成五项全完成（手动补记，不操作游戏）。"""
+
+        if self._selected_index is None:
+            return
+        index = int(self._selected_index)
+        name = daily_state.roster_name(index)
+        if not confirm(self, '标记当前角色完成',
+                       f'把 {name} 的五项日常都记成已完成？\n只改进度表，不会操作游戏。',
+                       ok_text='标记完成'):
+            return
+        if not daily_state.mark_character_done(index):
+            show_toast('没有可标记的角色', tone='error')
+            return
+        self.refresh()
+        show_toast(self, f'已把 {name} 标记为五项全完成', tone='success')
+
+    def reload_roster(self):
+        """名单被「开发 → 角色名单」改过之后，由那边直接调用来重建列表。"""
+
+        self.refresh()
 
     def open_progress_file(self):
         path = daily_state.write_progress_markdown() or daily_state.progress_file()

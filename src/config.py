@@ -37,7 +37,7 @@ install_ui_style()
 # 允许自定义页声明 section（「显示设置」挂在「开发」分组）
 install_section_patch()
 
-version = "1.5.3"
+version = "1.6.2"
 # 上传时由 scripts/bump_version.py 与 pyproject.toml 同步，打包时 PyAppify 也可能覆盖
 
 gui_config = {
@@ -59,10 +59,11 @@ config = {
     'gui': gui_config,
     'config_folder': 'configs',
     'global_configs': [],
-    # 左侧栏「游戏」分组下的自定义页面：角色进度
+    # 左侧栏自定义页面：角色进度 / 角色设置挂在「游戏」，显示设置、角色名单挂在「开发」
     'custom_tabs': [['src.ui.CharProgressTab', 'CharProgressTab'],
                     ['src.ui.CharacterSettingsTab', 'CharacterSettingsTab'],
-                    ['src.ui.GameSizeTab', 'GameSizeTab']],
+                    ['src.ui.GameSizeTab', 'GameSizeTab'],
+                    ['src.ui.RosterTab', 'RosterTab']],
     'gui_icon': 'icons/icon.png',
     'wait_until_before_delay': 0,
     'wait_until_check_delay': 0,

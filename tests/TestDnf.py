@@ -736,3 +736,117 @@ class TestMysticParsing(unittest.TestCase):
         task = self._task()
         task.ocr_roi = lambda roi, log=False: [SimpleNamespace(name='每日免费刷新 0/5')]
         self.assertEqual(task._free_counter(), 0)
+
+
+class TestRosterEdit(unittest.TestCase):
+    """「开发 → 角色名单」背后的名单读写：校验、重排、改名搬家。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        os.makedirs(os.path.join(self.tmp, 'configs'), exist_ok=True)
+        self.patches = [mock.patch.object(daily_state, 'app_root', return_value=self.tmp),
+                        mock.patch.object(daily_state, '_today', return_value='2026-12-01')]
+        for patch in self.patches:
+            patch.start()
+        self._write_roster(['清浅酒洗涟漪', '芙若芊芷茹芸', '迹逝迁遥迎返'])
+
+    def tearDown(self):
+        for patch in self.patches:
+            patch.stop()
+
+    def _write_roster(self, names):
+        payload = {'total': len(names),
+                   'characters': [{'index': i, 'name': n} for i, n in enumerate(names, 1)]}
+        with open(os.path.join(self.tmp, 'configs', 'characters.json'), 'w', encoding='utf-8') as file:
+            json.dump(payload, file, ensure_ascii=False)
+
+    def test_normalize_strips_and_drops_blank(self):
+        cleaned, error = daily_state.normalize_roster_names([' 甲 ', '', '   ', '乙'])
+        self.assertIsNone(error)
+        self.assertEqual(['甲', '乙'], cleaned)
+
+    def test_normalize_rejects_duplicate(self):
+        _, error = daily_state.normalize_roster_names(['甲', '甲'])
+        self.assertEqual('角色昵称重复：甲', error)
+
+    def test_normalize_rejects_empty(self):
+        _, error = daily_state.normalize_roster_names(['', '  '])
+        self.assertEqual('至少要保留一个角色', error)
+
+    def test_save_writes_continuous_index(self):
+        daily_state.save_roster(['乙', '甲'])
+        with open(os.path.join(self.tmp, 'configs', 'characters.json'), encoding='utf-8') as file:
+            saved = json.load(file)
+        self.assertEqual(2, saved['total'])
+        self.assertEqual([1, 2], [item['index'] for item in saved['characters']])
+        self.assertEqual(['乙', '甲'], daily_state.roster_names())
+
+    def test_write_path_falls_back_to_configs(self):
+        # 只有随仓库分发的 assets 名单时，编辑结果要落到 configs，别弄脏仓库
+        os.remove(os.path.join(self.tmp, 'configs', 'characters.json'))
+        os.makedirs(os.path.join(self.tmp, 'assets'), exist_ok=True)
+        with open(os.path.join(self.tmp, 'assets', 'characters.json'), 'w', encoding='utf-8') as file:
+            json.dump({'total': 1, 'characters': [{'index': 1, 'name': '甲'}]}, file, ensure_ascii=False)
+        expected = os.path.join(self.tmp, 'configs', 'characters.json')
+        self.assertEqual(expected, daily_state.roster_write_path())
+        daily_state.save_roster(['甲', '乙'])
+        self.assertTrue(os.path.exists(expected))
+
+    def test_rename_moves_daily_choices(self):
+        daily_state.set_daily_labels(2, ['邮件'])
+        daily_state.save_roster(['清浅酒洗涟漪', '芙若芊芷茹云', '迹逝迁遥迎返'],
+                                renames={'芙若芊芷茹芸': '芙若芊芷茹云'})
+        with open(daily_state.daily_choices_file(), encoding='utf-8') as file:
+            saved = json.load(file)
+        self.assertIn('芙若芊芷茹云', saved['names'])
+        self.assertNotIn('芙若芊芷茹芸', saved['names'])
+
+    def test_reorder_remaps_progress_by_name(self):
+        state = daily_state.load_state()
+        state.setdefault('chars', {})['1'] = {'商城': {'status': 'ok'}}
+        daily_state.save_state(state)
+        daily_state.save_roster(['迹逝迁遥迎返', '清浅酒洗涟漪', '芙若芊芷茹芸'])
+        reloaded = daily_state.load_state()
+        # 「清浅酒洗涟漪」从 1 号挪到 2 号，进度要跟着走
+        self.assertEqual({'商城': {'status': 'ok'}}, reloaded['chars'].get('2'))
+        self.assertNotIn('1', reloaded['chars'])
+
+
+class TestMarkCharacterDone(unittest.TestCase):
+    """进度页的「标记完成」：一键把五项记成已完成。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        os.makedirs(os.path.join(self.tmp, 'configs'), exist_ok=True)
+        with open(os.path.join(self.tmp, 'configs', 'characters.json'), 'w', encoding='utf-8') as file:
+            json.dump({'total': 2, 'characters': [{'index': 1, 'name': '甲'},
+                                                  {'index': 2, 'name': '乙'}]},
+                      file, ensure_ascii=False)
+        self.patches = [mock.patch.object(daily_state, 'app_root', return_value=self.tmp),
+                        mock.patch.object(daily_state, '_today', return_value='2026-12-12')]
+        for patch in self.patches:
+            patch.start()
+
+    def tearDown(self):
+        for patch in self.patches:
+            patch.stop()
+
+    def test_marks_all_five_of_that_character_only(self):
+        self.assertTrue(daily_state.mark_character_done(2))
+        self.assertEqual([True] * 5, daily_state.done_of(2))
+        self.assertEqual([False] * 5, daily_state.done_of(1))
+        entry = daily_state.load_state()['chars']['2']
+        self.assertEqual('手动标记完成', entry.get('shop_reason'))
+
+    def test_overwrites_partial_progress(self):
+        daily_state.mark_done('shop', index=1)
+        daily_state.mark_skipped('mail', index=1)
+        daily_state.mark_character_done(1)
+        self.assertEqual([True] * 5, daily_state.done_of(1))
+
+    def test_progress_rows_report_full(self):
+        daily_state.mark_character_done(1)
+        rows = daily_state.progress_rows()
+        by_index = {row['index']: row for row in rows}
+        self.assertEqual(5, by_index[1]['done'])
+        self.assertEqual(0, by_index[2]['done'])
