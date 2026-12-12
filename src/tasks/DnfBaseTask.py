@@ -73,6 +73,22 @@ class DnfBaseTask(BaseTask):
     #: 提示框上可以直接点的确认按钮文字
     POPUP_OK_TEXTS = ('确定', '知道了')
 
+    def is_gray_button(self, box, label='按钮'):
+        """按钮是否为灰色（不可点）：灰度低、亮度中等。"""
+        frame = self.frame
+        if frame is None or box is None:
+            return False
+        center_x, center_y = box.center()
+        half = max(min(box.width, box.height) // 3, 8)
+        region = frame[max(center_y - half, 0):center_y + half, max(center_x - half, 0):center_x + half]
+        if region.size == 0:
+            return False
+        pixels = region.reshape(-1, region.shape[-1]).astype(np.int16)
+        chroma = int(np.max(pixels, axis=1).mean() - np.min(pixels, axis=1).mean())
+        brightness = int(pixels.mean())
+        self.log_debug(f'{label} chroma={chroma} brightness={brightness}')
+        return chroma < 30 and 20 < brightness < 130
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         # config_logger() 会重建 stdout handler 并清空过滤器，这里每次任务初始化补一遍

@@ -850,3 +850,87 @@ class TestMarkCharacterDone(unittest.TestCase):
         by_index = {row['index']: row for row in rows}
         self.assertEqual(5, by_index[1]['done'])
         self.assertEqual(0, by_index[2]['done'])
+
+
+class TestDismantleActionButton(unittest.TestCase):
+    """分解页的「分解」按钮不能被底部导航条里的同名标签顶替。"""
+
+    def _make_task(self):
+        from types import SimpleNamespace
+
+        from src.tasks import dnf_dismantle as module
+
+        class _StubTask(module.DnfDismantleTask):
+            width = FRAME_WIDTH
+            height = FRAME_HEIGHT
+            frame = None
+            dry_run = False
+
+        task = object.__new__(_StubTask)
+        task.next_frame = lambda *args, **kwargs: None
+        task.sleep = lambda *args, **kwargs: None
+        task.check_stop = lambda *args, **kwargs: None
+        task.log_info = lambda *args, **kwargs: None
+        task.log_warning = lambda *args, **kwargs: None
+        task.log_debug = lambda *args, **kwargs: None
+        task.log_error = lambda *args, **kwargs: None
+        task.screenshot = lambda *args, **kwargs: None
+        task.box_rel = lambda roi, name=None, pad=0.0: SimpleNamespace(
+            x=0, y=0, width=10, height=10)
+        task.clicks = []
+        task.click_found = lambda box, name=None, after_sleep=0.0: task.clicks.append(name)
+        return task, module
+
+    def test_action_band_sits_above_nav_row(self):
+        task, module = self._make_task()
+        action_top, action_bottom = module.DISMANTLE_ACTION_ROI[1], (
+            module.DISMANTLE_ACTION_ROI[1] + module.DISMANTLE_ACTION_ROI[3])
+        entry_top = module.DISMANTLE_ENTRY_ROI[1]
+        self.assertLessEqual(action_bottom, entry_top)
+        self.assertLessEqual(action_bottom, 0.9)
+
+    def test_waits_then_gives_up_without_button(self):
+        task, module = self._make_task()
+        task.dismantle_button = lambda: None
+        task.ocr_match = lambda *args, **kwargs: None
+        with mock.patch.object(module, 'DISMANTLE_BUTTON_TIMEOUT', 0.05):
+            self.assertFalse(task.tap_dismantle())
+        self.assertEqual([], task.clicks)
+
+    def test_nothing_when_page_says_no_items_while_waiting(self):
+        task, module = self._make_task()
+        task.dismantle_button = lambda: None
+        task.ocr_match = lambda match, box=None, threshold=0: (
+            mock.Mock() if isinstance(match, str) and '没有可选择' in match else None)
+        with mock.patch.object(module, 'DISMANTLE_BUTTON_TIMEOUT', 0.05):
+            self.assertFalse(task.tap_dismantle())
+        self.assertEqual([], task.clicks)
+
+    def test_gray_button_is_not_clicked(self):
+        task, module = self._make_task()
+        button = mock.Mock()
+        button.center.return_value = (1617, 939)
+        task.dismantle_button = lambda: button
+        task.is_gray_button = lambda box, label='按钮': True
+        self.assertFalse(task.tap_dismantle())
+        self.assertEqual([], task.clicks)
+
+    def test_clicks_button_in_dry_run(self):
+        task, module = self._make_task()
+        button = mock.Mock()
+        button.center.return_value = (1617, 939)
+        task.dismantle_button = lambda: button
+        task.is_gray_button = lambda box, label='按钮': False
+        task.dry_run = True
+        self.assertFalse(task.tap_dismantle())
+        self.assertEqual([], task.clicks)
+
+    def test_clicks_button_when_ready(self):
+        task, module = self._make_task()
+        button = mock.Mock()
+        button.center.return_value = (1617, 939)
+        task.dismantle_button = lambda: button
+        task.is_gray_button = lambda box, label='按钮': False
+        task.dry_run = False
+        self.assertTrue(task.tap_dismantle())
+        self.assertEqual(['分解'], task.clicks)

@@ -228,22 +228,6 @@ class DnfSwitchCharacterTask(DnfBaseTask):
         self.click_found(found, '开始游戏', after_sleep=2.0)
         return True
 
-    def is_gray_button(self, box):
-        """按钮是否为灰色（不可点）。"""
-        frame = self.frame
-        if frame is None or box is None:
-            return False
-        center_x, center_y = box.center()
-        half = max(min(box.width, box.height) // 3, 8)
-        region = frame[max(center_y - half, 0):center_y + half, max(center_x - half, 0):center_x + half]
-        if region.size == 0:
-            return False
-        pixels = region.reshape(-1, region.shape[-1]).astype(np.int16)
-        chroma = int(np.max(pixels, axis=1).mean() - np.min(pixels, axis=1).mean())
-        brightness = int(pixels.mean())
-        self.log_debug(f'开始游戏按钮 chroma={chroma} brightness={brightness}')
-        return chroma < 30 and 20 < brightness < 130
-
     def wait_town(self, timeout=45):
         """等角色加载进城镇，并等城镇按钮真正渲染出来。"""
         waited = 0.0

@@ -20,10 +20,13 @@ from src.tasks.DnfBaseTask import DnfBaseTask
 
 #: 城镇右下角「背包」
 BACKPACK_ROI = (0.88, 0.86, 0.12, 0.14)
-#: 背包界面右下角的「分解」入口
-DISMANTLE_ENTRY_ROI = (0.72, 0.84, 0.28, 0.16)
-#: 分解页右下角橙色的「分解」按钮
-DISMANTLE_ACTION_ROI = (0.72, 0.84, 0.28, 0.16)
+#: 背包界面右下角的「分解」入口（在导航条那一行上，y 约 1.0 附近）
+DISMANTLE_ENTRY_ROI = (0.72, 0.90, 0.28, 0.10)
+#: 分解页右下角橙色的「分解」按钮：比导航条高一行，所以纵向只取 0.80–0.90，
+#: 否则慢机器上按钮还没渲染出来时，模板/OCR 会匹配到底部导航条里的「分解」标签。
+DISMANTLE_ACTION_ROI = (0.70, 0.80, 0.30, 0.10)
+#: 点「分解」前最多等这个按钮出现多久（慢机器上分解页要 1–3s 才渲染完）
+DISMANTLE_BUTTON_TIMEOUT = 6.0
 #: 确认弹窗里「确认」按钮所在的窄条（两层确认 + 「获得道具」的确认都在这里，
 #: 只 OCR 这一小块约 50ms，比整块弹窗 0.5s 快一个数量级）。
 #: 实测按钮纵坐标随弹窗内容在 460–700 之间变化（20 级小号弹窗更靠下，640–700），
@@ -141,13 +144,35 @@ class DnfDismantleTask(DnfBaseTask):
 
     # ------------------------------------------------------------------ 分解
     def tap_dismantle(self, button=None):
-        """点分解页的橙色「分解」按钮（真正会分解装备）。"""
-        found = button or self.dismantle_button()
+        """点分解页的橙色「分解」按钮（真正会分解装备）。
+
+        慢机器上分解页要一两秒才渲染完，这时底部导航条里也有「分解」两个字，容易被
+        误点成「重新进入分解页」（点了没反应、也没有确认弹窗）。所以这里：
+        1) 只在按钮那一条 ROI 里找，找不到就等（最多 ``DISMANTLE_BUTTON_TIMEOUT``）；
+        2) 仍然找不到但页面写着「没有可选择」→ 按没有可分解装备处理；
+        3) 找到了但按钮是灰的 → 同样按没有可分解装备处理。
+        """
+        found = button
         if found is None:
-            boxes = self.ocr_roi(DISMANTLE_ACTION_ROI, match='分解')
-            found = boxes[-1] if boxes else None
+            deadline = time.time() + DISMANTLE_BUTTON_TIMEOUT
+            attempt = 0
+            while found is None and time.time() < deadline:
+                attempt += 1
+                found = self.dismantle_button()
+                if found is None:
+                    if self.ocr_match('没有可选择', box=self.box_rel(NO_ITEMS_ROI)) is not None:
+                        self.log_info('没有可分解的装备')
+                        return False
+                    if attempt > 1:
+                        self.log_info(f'等「分解」按钮出现（第 {attempt} 次）')
+                    self.sleep(0.5)
+                    self.next_frame()
         if found is None:
             self.log_warning('没找到分解页的「分解」按钮')
+            self.screenshot('没找到分解按钮', frame=self.frame)
+            return False
+        if self.is_gray_button(found):
+            self.log_info('「分解」按钮是灰的（没有可分解的装备）')
             return False
         if self.dry_run:
             self.log_info(f'演练模式：已定位「分解」按钮 @{found.center()}，跳过真正的分解')
