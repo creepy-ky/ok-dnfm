@@ -90,6 +90,12 @@ class DnfSwitchCharacterTask(DnfBaseTask):
             self.refresh_frame()
             if self.is_char_panel():
                 return True
+            if self.is_chat_open():
+                # 聊天面板会盖住左上角的「选角」按钮，先关掉
+                self.close_chat()
+                self.refresh_frame()
+                if self.is_char_panel():
+                    return True
             if not self.is_town():
                 self.ensure_return_to_town(3)
                 continue
@@ -107,6 +113,9 @@ class DnfSwitchCharacterTask(DnfBaseTask):
                 if self.is_char_panel():
                     return True
         self.log_warning('没能打开选角面板')
+        # 把可能开着的面板关掉并回城，别把烂摊子留给后面的角色
+        self.close_overlays()
+        self.ensure_return_to_town(2)
         return False
 
     @staticmethod
@@ -261,9 +270,27 @@ class DnfSwitchCharacterTask(DnfBaseTask):
             return row['index']
         return row.get('name') or row.get('state') or ''
 
+    def scroll_to_top(self, max_swipes=8):
+        """先把角色列表滑到最上面。
+
+        面板打开时经常正停在当前角色那一行，只往下扫会漏掉上方的角色。
+        """
+        previous = None
+        for _ in range(max_swipes):
+            self.refresh_frame()
+            rows = self.scan_rows()
+            names = tuple(row['name'] for row in rows)
+            if previous is not None and names == previous:
+                return True
+            previous = names
+            self.swipe_relative(0.5, SCROLL_TO_Y, 0.5, SCROLL_FROM_Y, duration=0.5, settle_time=1.0)
+            self.refresh_frame()
+        return True
+
     def find_next_refreshable(self, max_scrolls=8, exclude=None):
         """从头往下找第一个「可刷新」的行；``exclude`` 里 ``row_key()`` 命中的行跳过。"""
         excluded = {key for key in (exclude or ()) if key != ''}
+        self.scroll_to_top()
         previous = None
         for step in range(max_scrolls + 1):
             self.check_stop()
@@ -478,6 +505,7 @@ class DnfBatchDailyTask(DnfSwitchCharacterTask):
             self.log_info(f'按进度表顺序，还有 {len(targets)} 个角色要补：'
                           + '、'.join(daily_state.format_character(item['index'], item['name'])
                                      for item in targets))
+            switch_failures = 0
             for target in targets:
                 self.check_stop()
                 index, name = target['index'], target['name']
@@ -491,9 +519,17 @@ class DnfBatchDailyTask(DnfSwitchCharacterTask):
                                   '（设 DNFM_DRY_SWITCH=1 可连切换一起演练）')
                     continue
                 if not self.switch_to_character(target):
+                    switch_failures += 1
                     self.log_warning(f'切不到 {label}，先跳过（下次再跑会接着补）')
                     skipped.append(label)
+                    if switch_failures >= 2:
+                        self.log_warning('连续两个角色都切不过去，判定界面异常，本轮中止'
+                                         '（先把游戏切回城镇再重跑）')
+                        for rest in targets[targets.index(target) + 1:]:
+                            skipped.append(daily_state.format_character(rest['index'], rest['name']))
+                        break
                     continue
+                switch_failures = 0
                 daily_state.set_current_index(index)
                 processed += 1
                 self.log_info(f'===== [{processed}] {label} 开始跑日常：{labels} =====')

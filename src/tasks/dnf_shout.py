@@ -54,13 +54,7 @@ class DnfWorldDailyShoutTask(DnfBaseTask):
         self.icon = Icon.RINGER
 
     # ------------------------------------------------------------------ 聊天面板
-    def is_chat_open(self):
-        """左侧页签列出现「综合 / 世界 / 招募」说明聊天面板已打开。"""
-        for text in ('综合', '招募', '私信'):
-            if self.ocr_match(text, box=self.box_rel(CHAT_TAB_ROI)) is not None:
-                return True
-        return False
-
+    # is_chat_open / close_chat 在 DnfBaseTask 里（城镇界面判断也要用）
     def open_chat(self, max_tries=4):
         """打开聊天面板（模板 → 固定点依次尝试，每次都用 OCR 校验）。"""
         for _ in range(max_tries):
@@ -272,24 +266,12 @@ class DnfWorldDailyShoutTask(DnfBaseTask):
         self.log_warning('点了发送，但没等到发送成功的提示')
         return False
 
-    def close_chat(self, max_tries=4):
-        """关掉聊天面板并回到城镇。"""
-        for _ in range(max_tries):
-            self.refresh_frame()
-            if self.is_town():
-                return True
-            close = self.find_tpl('chat_close', box=self.box_maa(400, 0, 400, 240, pad=0.03),
-                                  threshold=0.55)
-            if close is None:
-                close = self.ocr_match('×', box=self.box_rel(CLOSE_ROI))
-            if close is not None:
-                self.click_found(close, '关闭聊天', after_sleep=0.8)
-            else:
-                self.back(after_sleep=0.8)
+    def close_chat_and_finish(self):
+        """关掉聊天并回城（close_chat 在基类，这里只补上「回城」）。"""
+        self.close_chat()
         self.refresh_frame()
-        if self.is_town():
-            return True
-        return self.ensure_return_to_town(3)
+        if not self.is_town():
+            self.ensure_return_to_town(3)
 
     # ------------------------------------------------------------------ 主流程
     def run(self):
@@ -320,5 +302,5 @@ class DnfWorldDailyShoutTask(DnfBaseTask):
             self.info_set('结果', reason)
             return True
         finally:
-            self.close_chat()
+            self.close_chat_and_finish()
             self.finish()

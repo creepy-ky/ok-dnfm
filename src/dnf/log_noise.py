@@ -43,6 +43,10 @@ NOISE_PARTS = (
     'TaskExecutor:start execute',
     'TaskExecutor:Executor destroy',
     'ok:run one-time task without ui',  # 收尾那行 task finished 已经说明跑完了
+    # 手动停止是正常操作：框架会把「任务被禁用→抛 TaskDisabledException」这两行按 INFO 打出来，
+    # 我们自己已经会打「已停止（已跑 N 个角色）」，这里不再重复，免得被当成报错。
+    'TaskExecutor:TaskDisabledException, continue',
+    'is disabled, raise Exception',
 )
 
 # 超长行（主要是启动时的配置 dump）截断，日志页不用横向拖

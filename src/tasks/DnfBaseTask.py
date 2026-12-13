@@ -43,6 +43,13 @@ MAA_HEIGHT = 768
 MAA_GAME_TOP = 40
 MAA_GAME_HEIGHT = MAA_HEIGHT - MAA_GAME_TOP
 
+#: 聊天面板左侧页签列（综合/世界/普通/招募/私信/系统/公会/战斗/阵营）
+CHAT_TAB_ROI = (0.0, 0.0, 0.10, 0.88)
+#: 只在聊天面板页签列里出现的字样
+CHAT_TAB_TEXTS = ('综合', '招募', '私信')
+#: 聊天面板右上角的关闭按钮
+CHAT_CLOSE_ROI = (0.50, 0.04, 0.14, 0.13)
+
 
 class DnfBaseTask(BaseTask):
     """所有 DNF 任务共用的基类。"""
@@ -404,13 +411,49 @@ class DnfBaseTask(BaseTask):
                 return result
             self.sleep(interval)
 
+    # ------------------------------------------------------------------ 聊天面板
+    def is_chat_open(self):
+        """聊天面板是否开着。
+
+        城镇界面上的聊天条 / 麦克风一直都在，光看「冒险」「背包」这些按钮判断不出聊天
+        面板是否盖在上面（面板打开后城镇 HUD 仍然可见）。所以单独认两个特征：面板右上角
+        的关闭按钮，或左侧的页签列（综合/招募/私信 只在聊天面板里出现）。
+        """
+        if self.find_tpl('chat_close', box=self.box_maa(400, 0, 400, 240), threshold=0.45):
+            return True
+        for text in CHAT_TAB_TEXTS:
+            if self.ocr_match(text, box=self.box_rel(CHAT_TAB_ROI)) is not None:
+                return True
+        return False
+
+    def close_chat(self, max_tries=5):
+        """关掉聊天面板，返回关完之后是否已看不到聊天面板。"""
+        for _ in range(max_tries):
+            self.refresh_frame()
+            if not self.is_chat_open():
+                return True
+            close = self.find_tpl('chat_close', box=self.box_maa(400, 0, 400, 240), threshold=0.45)
+            if close is None:
+                close = self.ocr_match('×', box=self.box_rel(CHAT_CLOSE_ROI))
+            if close is None:
+                close = self.ocr_match('X', box=self.box_rel(CHAT_CLOSE_ROI))
+            if close is not None:
+                self.click_found(close, '关闭聊天', after_sleep=0.8)
+            else:
+                self.back(after_sleep=0.8)
+        self.refresh_frame()
+        return not self.is_chat_open()
+
     def is_town(self):
         """是否为城镇主界面（对齐 MAA 版 _is_town_ui，阈值按 1360x762 实机得分调整）。"""
         if self.find_tpl('mall_back', box=self.box_maa(0, 0, 360, 160), threshold=0.55):
             return False
         if self.find_tpl('mystic_back', box=self.box_maa(0, 0, 286, 138), threshold=0.78):
             return False
-        if self.find_tpl('chat_close', box=self.box_maa(400, 0, 400, 240), threshold=0.55):
+        if self.find_tpl('chat_close', box=self.box_maa(400, 0, 400, 240), threshold=0.45):
+            return False
+        # 聊天面板开着时城镇按钮仍然可见，必须单独排除，否则会误判成「已经在城镇」
+        if self.is_chat_open():
             return False
         # 城镇右下固定有「冒险」「背包」两个按钮，同时命中基本可以确定在城镇
         adventure = self.find_tpl('adventure_entry', box=self.box_maa(1000, 520, 300, 240, pad=0.02),

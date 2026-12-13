@@ -74,7 +74,8 @@ class DnfMysticShopTask(DnfBaseTask):
             return False
         if self.ocr_match('神秘商店', box=self.box_rel((0.0, 0.0, 0.14, 0.06))):
             return True
-        return self._refresh_text() != '' or self._free_counter(tries=1) is not None
+        # 底栏文字经常被聊天条/滚动公告污染，必须同时看到刷新按钮文字和免费次数才算在店里
+        return self._refresh_text() != '' and self._free_counter(tries=1) is not None
 
     def _refresh_text(self):
         """刷新按钮上的文字（含「免费」时说明当前刷新不花钻石）。"""

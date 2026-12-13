@@ -4,6 +4,7 @@
 真机流程验证请用 ``tests/run_task.py`` 与 ``tests/probe_*.py``。
 """
 
+import io
 import json
 import logging
 import os
@@ -934,3 +935,46 @@ class TestDismantleActionButton(unittest.TestCase):
         task.dry_run = False
         self.assertTrue(task.tap_dismantle())
         self.assertEqual(['分解'], task.clicks)
+
+
+class TestChatPanelGuards(unittest.TestCase):
+    """聊天面板开着时的误判与空等（另一台机器 27 角色的日志里出现过）。"""
+
+    def _source(self, relative):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        return io.open(os.path.join(root, relative), encoding='utf-8').read()
+
+    def test_base_task_owns_chat_helpers(self):
+        # is_chat_open / close_chat 必须放在基类，is_town() 才能排除聊天面板
+        source = self._source('src/tasks/DnfBaseTask.py')
+        self.assertIn('def is_chat_open(self)', source)
+        self.assertIn('def close_chat(self', source)
+        self.assertIn('if self.is_chat_open():', source)
+
+    def test_shout_task_inherits_chat_helpers(self):
+        source = self._source('src/tasks/dnf_shout.py')
+        self.assertNotIn('def is_chat_open(self)', source)
+        self.assertNotIn('def close_chat(self', source)
+        self.assertIn('close_chat_and_finish()', source)
+
+    def test_char_panel_closes_chat_first(self):
+        source = self._source('src/tasks/dnf_char.py')
+        panel = source[source.index('def open_char_panel'):source.index('def is_name_text')]
+        self.assertIn('self.is_chat_open()', panel)
+        self.assertIn('self.close_chat()', panel)
+        self.assertIn('self.close_overlays()', panel)
+
+    def test_char_list_scrolls_to_top_first(self):
+        source = self._source('src/tasks/dnf_char.py')
+        finder = source[source.index('def find_next_refreshable'):source.index('def switch_character')]
+        self.assertIn('self.scroll_to_top()', finder)
+
+    def test_batch_aborts_after_two_switch_failures(self):
+        source = self._source('src/tasks/dnf_char.py')
+        self.assertIn('switch_failures += 1', source)
+        self.assertIn('switch_failures >= 2', source)
+
+    def test_mystic_shop_needs_two_signals(self):
+        source = self._source('src/tasks/dnf_mystic.py')
+        shop = source[source.index('def is_mystic_shop'):source.index('def _refresh_text')]
+        self.assertIn('and self._free_counter', shop)
