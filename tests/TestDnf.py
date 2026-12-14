@@ -647,6 +647,7 @@ class TestProgressSignature(unittest.TestCase):
     def setUpClass(cls):
         from src.ui.CharProgressTab import CharProgressTab
         cls._make = staticmethod(CharProgressTab._make_signature)
+        cls._pick = staticmethod(CharProgressTab._target_selection)
 
     def _rows(self, done=0, marks=None):
         return [{
@@ -674,6 +675,21 @@ class TestProgressSignature(unittest.TestCase):
             self._make(rows, {'date': '2026-12-14'}),
             self._make(rows, {'date': '2026-12-15'}),
         )
+
+    def _two_rows(self):
+        return [dict(self._rows()[0], index=1), dict(self._rows()[0], index=2)]
+
+    def test_selection_follows_next_character(self):
+        rows = self._two_rows()
+        self.assertEqual(self._pick(2, 1, 1, rows), 2)
+
+    def test_selection_keeps_manual_choice_within_same_character(self):
+        rows = self._two_rows()
+        self.assertEqual(self._pick(1, 1, 2, rows), 2)
+
+    def test_selection_defaults_to_current(self):
+        rows = self._two_rows()
+        self.assertEqual(self._pick(2, None, None, rows), 2)
 
 
 class TestResolution(unittest.TestCase):

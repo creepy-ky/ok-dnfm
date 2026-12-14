@@ -113,6 +113,7 @@ class CharProgressTab(StyledTab):
         self._detail_chips: dict[str, Label] = {}
         self._detail_rows: dict[str, DetailRow] = {}
         self._selected_index = None
+        self._last_current = None
         self._syncing = False
         # 自动刷新：页面显示着就每 2 秒看一次状态文件，有变化才重建列表
         self._signature = None
@@ -321,12 +322,27 @@ class CharProgressTab(StyledTab):
         if not self._rows:
             self.list_layout.addWidget(Label('暂无角色', 'secondary'))
 
-        target = current if current is not None else (self._rows[0]['index'] if self._rows else None)
-        # 定时刷新重建行时，如果用户正停在某个角色上就继续停在它上，别跳回当前角色
-        if (self._selected_index is not None
-                and any(row['index'] == self._selected_index for row in self._rows)):
-            target = self._selected_index
+        target = self._target_selection(current, self._last_current, self._selected_index, self._rows)
+        self._last_current = current
         self._select(target)
+
+    @staticmethod
+    def _target_selection(current, last_current, selected_index, rows):
+        """重建列表时应该选中哪一行。
+
+        批量任务把「当前角色」换到下一个时，光标跟着换到新角色；
+        没换角色（只是某项进度变化）时，保留用户手动点选的那一行。
+        """
+        indexes = {row['index'] for row in rows}
+        if current is not None and current != last_current:
+            if current in indexes:
+                return current
+            return rows[0]['index'] if rows else None
+        if selected_index is not None and selected_index in indexes:
+            return selected_index
+        if current is not None and current in indexes:
+            return current
+        return rows[0]['index'] if rows else None
 
     @staticmethod
     def _row_subtitle(row) -> str:

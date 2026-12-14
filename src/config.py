@@ -40,7 +40,7 @@ install_section_patch()
 # 任务页分区：自动/手动/其他
 install_task_sections()
 
-version = "1.7.0"
+version = "1.7.1"
 # 上传时由 scripts/bump_version.py 与 pyproject.toml 同步，打包时 PyAppify 也可能覆盖
 
 gui_config = {
