@@ -231,3 +231,12 @@ msgstr "Saved {total} characters and refreshed the other pages"
 
 msgid "已保存 {total} 个角色"
 msgstr "Saved {total} characters"
+
+msgid "自动"
+msgstr "Auto"
+
+msgid "手动"
+msgstr "Manual"
+
+msgid "其他"
+msgstr "Other"

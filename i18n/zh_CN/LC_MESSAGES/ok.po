@@ -231,3 +231,12 @@ msgstr "已保存 {total} 个角色，其它页面已按新名单刷新"
 
 msgid "已保存 {total} 个角色"
 msgstr "已保存 {total} 个角色"
+
+msgid "自动"
+msgstr "自动"
+
+msgid "手动"
+msgstr "手动"
+
+msgid "其他"
+msgstr "其他"

@@ -44,6 +44,8 @@ COIN_COST_ROI = (0.66, 0.70, 0.34, 0.12)
 
 #: ``5/5`` 这类计数
 COUNTER_RE = re.compile(r'(\d+)\s*/\s*(\d+)')
+#: 游戏每天给的免费刷新次数（界面固定 5）
+DAILY_FREE_MAX = 5
 #: 结算弹窗正中的「确认」按钮（弹窗随商品数量变高，用条带而不是固定点）
 CONFIRM_ROI = (0.30, 0.55, 0.40, 0.20)
 #: 结算弹窗里的提示文字（「完成购买」横幅/「获得了N种道具」）；注意「完成购买」也会出现在
@@ -86,13 +88,23 @@ class DnfMysticShopTask(DnfBaseTask):
         """解析「每日免费刷新 x/5」，返回剩余次数（排除「每周 N/50」）。
 
         刚进商店时按钮文字可能还没渲染出来，读不到就稍等重试。
+        只接受 **个位数的总量**（每日 x/5）：每周计数 45/50 会 OCR 成 45/5 之类的
+        三四个数字，如果不加限制，会把「每周 45/50」误读成 45 次剩余免费，
+        进而一口气刷十几次。
         """
         for attempt in range(max(int(tries), 1)):
             boxes = self.ocr_roi(FREE_COUNT_ROI, log=False)
             joined = ' '.join((box.name or '') for box in boxes)
             for current, total in COUNTER_RE.findall(joined):
-                if total.strip() != '50':
-                    return int(current)
+                total = total.strip()
+                current = current.strip()
+                # 每周限制的总量是 50（两位数字），每日的是 5（一位数字）
+                if len(total) != 1 or len(current) > 2:
+                    continue
+                total_value = int(total)
+                current_value = int(current)
+                if 1 <= total_value <= DAILY_FREE_MAX and 0 <= current_value <= total_value:
+                    return current_value
             if attempt + 1 < max(int(tries), 1):
                 self.sleep(0.4)
         return None
@@ -253,24 +265,39 @@ class DnfMysticShopTask(DnfBaseTask):
         self.click_found(found, '免费刷新', after_sleep=1.8)
         return True
 
+    @staticmethod
+    def _used_refreshes(start, remaining):
+        """根据「免费刷新次数」前后读数算实际用掉的次数；读数不可信返回 None。"""
+        if start is None or remaining is None:
+            return None
+        if not (0 <= remaining <= start <= DAILY_FREE_MAX):
+            return None
+        return start - remaining
+
     def refresh_and_buy(self, max_loops=None):
         """有购买按钮就买，没有就免费刷新，直到免费次数用完。"""
-        limit = self.config_value('max refreshes', 5)
+        limit = self.config_value('max refreshes', DAILY_FREE_MAX)
         try:
             limit = int(limit)
         except (TypeError, ValueError):
-            limit = 5
+            limit = DAILY_FREE_MAX
         if limit <= 0:
-            limit = 5
-        loops = max_loops or (limit * 2 + 4)
+            limit = DAILY_FREE_MAX
+        # 游戏每天只给 5 次免费刷新，配置写得再大也不会超过它
+        limit = min(limit, DAILY_FREE_MAX)
+        start_remaining = self._free_counter()
+        if start_remaining is not None:
+            limit = min(limit, start_remaining)
+        loops = max_loops or (limit * 2 + 6)
         bought = 0
         refreshed = 0
-        last_remaining = None
+        last_remaining = start_remaining
         for loop in range(loops):
             self.check_stop()
             self.refresh_frame()
             remaining = self._free_counter()
-            last_remaining = remaining
+            if remaining is not None:
+                last_remaining = remaining
             cost = self.coin_cost_text()
             self.log_info(f'第 {loop + 1} 轮：免费刷新剩余 {remaining}，购物车 {cost or "空"}')
             if self.buy_button() is not None:
@@ -278,9 +305,13 @@ class DnfMysticShopTask(DnfBaseTask):
                     bought += 1
                     continue
                 if self.dry_run:
-                    return bought, refreshed, last_remaining
+                    return bought, min(refreshed, limit), last_remaining
                 self.log_warning('购买没有走通，停止购买')
-                return bought, refreshed, last_remaining
+                return bought, min(refreshed, limit), last_remaining
+            # 免费次数前后读数能对上时，以它为准（显示次数不会超过 5）
+            used = self._used_refreshes(start_remaining, remaining)
+            if used is not None:
+                refreshed = used
             if refreshed >= limit:
                 self.log_info(f'已经刷新 {refreshed} 次，到达上限')
                 break
@@ -289,8 +320,13 @@ class DnfMysticShopTask(DnfBaseTask):
                 break
             if not self.tap_refresh():
                 break
-            refreshed += 1
-        return bought, refreshed, last_remaining
+            refreshed = min(refreshed + 1, limit, DAILY_FREE_MAX)
+            after = self._free_counter(tries=2)
+            if remaining is not None and after is not None and after >= remaining:
+                # 点了刷新但免费次数没变：可能点击没生效，不能算次数也不能继续空点
+                self.log_warning(f'点了刷新但免费次数还是 {after}，停止刷新')
+                break
+        return bought, min(refreshed, limit), last_remaining
 
     # ------------------------------------------------------------------ 主流程
     def run(self):

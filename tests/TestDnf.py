@@ -601,7 +601,79 @@ class TestLogNoise(unittest.TestCase):
         noise = log_noise.NoiseFilter()
         record = self._record("ok:ok-script init 1.1.0 config: {'a': 1}" + 'x' * 500)
         self.assertTrue(noise.filter(record))
-        self.assertLessEqual(len(record.getMessage()), log_noise.MAX_MESSAGE_CHARS + 2)
+        message = record.getMessage()
+        self.assertTrue(message.startswith('[系统] '), message)
+        self.assertLessEqual(len(message), log_noise.MAX_MESSAGE_CHARS + 2 + len('[系统] '))
+
+    def test_task_lines_get_task_prefix(self):
+        noise = log_noise.NoiseFilter()
+        record = self._record('DnfShopSpecialFollowTask:left_click 商城入口 (985, 75) after_sleep 0.6')
+        self.assertTrue(noise.filter(record))
+        message = record.getMessage()
+        self.assertIn('[任务]', message)
+        self.assertIn('[商城-特别关注]', message)
+        self.assertIn('left_click 商城入口', message)
+        self.assertNotIn('DnfShopSpecialFollowTask:', message)
+
+    def test_system_lines_get_system_prefix(self):
+        noise = log_noise.NoiseFilter()
+        record = self._record('MainWindow:main window __init__')
+        self.assertTrue(noise.filter(record))
+        self.assertEqual(record.getMessage(), '[系统] MainWindow:main window __init__')
+
+    def test_decorate_is_idempotent_across_handlers(self):
+        noise = log_noise.NoiseFilter()
+        record = self._record('DnfShopSpecialFollowTask:left_click 商城入口 (985, 75)')
+        self.assertTrue(noise.filter(record))
+        first = record.getMessage()
+        # 同一条记录还会经过 ok logger 的其它 handler，过滤器会再跑一遍
+        self.assertTrue(noise.filter(record))
+        self.assertEqual(record.getMessage(), first)
+        self.assertEqual(record.getMessage().count('[任务]'), 1)
+
+    def test_task_lines_carry_character_tag(self):
+        noise = log_noise.NoiseFilter()
+        record = self._record('DnfMysticShopTask:entry 神秘商店')
+        with mock.patch.object(log_noise, '_current_character_tag', return_value='02.芙若芊芷茹芸'):
+            self.assertTrue(noise.filter(record))
+        self.assertIn('[02.芙若芊芷茹芸]', record.getMessage())
+        self.assertIn('[刷新-神秘商店]', record.getMessage())
+
+
+class TestProgressSignature(unittest.TestCase):
+    """角色进度页自动刷新：只有进度快照变了才重建界面。"""
+
+    @classmethod
+    def setUpClass(cls):
+        from src.ui.CharProgressTab import CharProgressTab
+        cls._make = staticmethod(CharProgressTab._make_signature)
+
+    def _rows(self, done=0, marks=None):
+        return [{
+            'index': 1,
+            'name': '清浅酒洗涟漪',
+            'done': done,
+            'marks': marks or ('', '', '', '', ''),
+            'reasons': ('', '', '', '', ''),
+            'current': True,
+        }]
+
+    def test_signature_stable_for_same_state(self):
+        state = {'date': '2026-12-14', 'current': 1}
+        self.assertEqual(self._make(self._rows(), state), self._make(self._rows(), state))
+
+    def test_signature_changes_when_mark_changes(self):
+        state = {'date': '2026-12-14', 'current': 1}
+        before = self._make(self._rows(), state)
+        after = self._make(self._rows(done=1, marks=('ok', '', '', '', '')), state)
+        self.assertNotEqual(before, after)
+
+    def test_signature_changes_when_day_changes(self):
+        rows = self._rows()
+        self.assertNotEqual(
+            self._make(rows, {'date': '2026-12-14'}),
+            self._make(rows, {'date': '2026-12-15'}),
+        )
 
 
 class TestResolution(unittest.TestCase):
@@ -737,6 +809,56 @@ class TestMysticParsing(unittest.TestCase):
         task = self._task()
         task.ocr_roi = lambda roi, log=False: [SimpleNamespace(name='每日免费刷新 0/5')]
         self.assertEqual(task._free_counter(), 0)
+
+    def test_free_counter_rejects_weekly_misread(self):
+        """每周 45/50 被 OCR 读成 45/5 时不能当成 45 次免费。"""
+        task = self._task()
+        task.ocr_roi = lambda roi, log=False: [SimpleNamespace(name='每周45/5')]
+        self.assertIsNone(task._free_counter())
+
+    def test_free_counter_rejects_implausible_values(self):
+        task = self._task()
+        task.ocr_roi = lambda roi, log=False: [SimpleNamespace(name='每日免费刷新 7/5')]
+        self.assertIsNone(task._free_counter())
+        task.ocr_roi = lambda roi, log=False: [SimpleNamespace(name='每日免费刷新 3/50')]
+        self.assertIsNone(task._free_counter())
+
+    def test_used_refreshes_requires_sane_counters(self):
+        task = self._task()
+        self.assertEqual(task._used_refreshes(5, 3), 2)
+        self.assertIsNone(task._used_refreshes(5, None))
+        self.assertIsNone(task._used_refreshes(None, 3))
+        self.assertIsNone(task._used_refreshes(3, 5))
+        self.assertIsNone(task._used_refreshes(5, 6))
+
+    def _runner_task(self, counters, limit=99):
+        """构造一个只跑 refresh_and_buy 的假任务：免费次数按 counters 逐轮返回。"""
+        task = self._task()
+        task.config_value = lambda key, default=None: limit
+        task.check_stop = lambda: None
+        task.refresh_frame = lambda: None
+        task.coin_cost_text = lambda: ''
+        task.buy_button = lambda: None
+        task.tap_refresh = lambda: True
+        values = list(counters)
+        task._free_counter = lambda tries=2: values.pop(0) if values else None
+        return task
+
+    def test_refresh_and_buy_caps_displayed_count_at_game_max(self):
+        """配置写得再大、读数再怪，显示的刷新次数也不会超过游戏给的 5 次。"""
+        task = self._runner_task([5, 4, 3, 2, 1, 0], limit=99)
+        bought, refreshed, remaining = task.refresh_and_buy()
+        self.assertEqual(bought, 0)
+        self.assertEqual(refreshed, 5)
+        self.assertEqual(remaining, 0)
+
+    def test_refresh_and_buy_counts_from_free_counter(self):
+        """免费次数没减少（点击没生效）时不能把次数算上去狂点。"""
+        task = self._runner_task([5, 5, 5, 5], limit=5)
+        bought, refreshed, remaining = task.refresh_and_buy()
+        self.assertEqual(bought, 0)
+        self.assertLessEqual(refreshed, 5)
+        self.assertEqual(remaining, 5)
 
 
 class TestRosterEdit(unittest.TestCase):

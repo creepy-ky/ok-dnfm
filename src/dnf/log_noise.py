@@ -56,11 +56,60 @@ MAX_MESSAGE_CHARS = 320
 OCR_INIT_THREAD = 'DefaultOCRInit'
 OCR_INIT_KEEP = ('start init default ocr', 'default ocr init end')
 
+#: 任务类名 → 界面上显示的任务名（日志里给任务行打上中文任务名）
+TASK_LABELS = {
+    'DnfBatchDailyTask': '批量-角色日常',
+    'DnfShopSpecialFollowTask': '商城-特别关注',
+    'DnfWorldDailyShoutTask': '世界-每日喊话',
+    'DnfMailClaimTask': '邮件-角色邮件',
+    'DnfMysticShopTask': '刷新-神秘商店',
+    'DnfDismantleTask': '分解-装备分解',
+    'DnfSwitchCharacterTask': '切换-下个角色',
+    'DiagnosisTask': '诊断',
+    'DiagTask': '诊断',
+}
+
+
+def _current_character_tag() -> str:
+    """当前角色（由批量/切换任务写入状态文件），读不到就不显示。"""
+    try:
+        from src.dnf import daily_state
+        index = daily_state.current_index()
+        if index is None:
+            return ''
+        return daily_state.format_character(int(index))
+    except Exception:  # noqa: BLE001 - 日志装饰失败不能影响业务
+        return ''
+
+
+def decorate_message(message: str) -> str:
+    """给日志行加分类前缀，让日志页一眼看出是任务日志还是系统日志。
+
+    - 任务日志：``[任务][02.芙若芊芷茹芸][商店-特别关注] 原始内容``
+    - 系统日志：``[系统] 原始内容``
+
+    同一条记录会依次经过 ok logger 的多个 handler（stdout/stderr/文件），
+    每个 handler 都会过滤一次，所以这里要做成幂等的。
+    """
+    if message.startswith('[任务] ') or message.startswith('[系统] '):
+        return message
+    head, sep, body = message.partition(':')
+    if sep and head.endswith('Task') and head.replace('_', '').isalnum():
+        label = TASK_LABELS.get(head, head)
+        character = _current_character_tag()
+        parts = ['[任务]']
+        if character:
+            parts.append(f'[{character}]')
+        parts.append(f'[{label}]')
+        return ' '.join(parts) + f' {body.lstrip()}'
+    return f'[系统] {message}'
+
+
 _installed = False
 
 
 class NoiseFilter(logging.Filter):
-    """把框架噪音丢掉，其余原样放行。"""
+    """把框架噪音丢掉，其余加上「任务/系统」前缀后放行。"""
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
@@ -71,16 +120,19 @@ class NoiseFilter(logging.Filter):
             if part in message:
                 return False
         if record.threadName == OCR_INIT_THREAD:
-            return any(keep in message for keep in OCR_INIT_KEEP)
-        if message.startswith('ok:ok-script init'):
-            # 这行后面跟着整份配置 dump，只留版本、入口和 pid
-            record.msg = message.split(' config:')[0]
+            if not any(keep in message for keep in OCR_INIT_KEEP):
+                return False
+            record.msg = decorate_message(message)
             record.args = ()
             return True
+        if message.startswith('ok:ok-script init'):
+            # 这行后面跟着整份配置 dump，只留版本、入口和 pid
+            message = message.split(' config:')[0]
         if len(message) > MAX_MESSAGE_CHARS:
             # 主要是启动那行把整份配置 dump 出来，截断后日志页不用横向拖
-            record.msg = message[:MAX_MESSAGE_CHARS] + ' …'
-            record.args = ()
+            message = message[:MAX_MESSAGE_CHARS] + ' …'
+        record.msg = decorate_message(message)
+        record.args = ()
         return True
 
 
@@ -98,7 +150,11 @@ def apply() -> None:
     """
     if not _active:
         return
-    for handler in list(logging.getLogger('ok').handlers):
+    logger = logging.getLogger('ok')
+    # 挂在 logger 上最稳：``config_logger()`` 重建 handler、清空 handler.filters 都不影响
+    if _filter not in logger.filters:
+        logger.addFilter(_filter)
+    for handler in list(logger.handlers):
         if any(isinstance(existing, NoiseFilter) for existing in handler.filters):
             continue
         handler.addFilter(_filter)

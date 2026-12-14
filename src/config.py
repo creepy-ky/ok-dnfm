@@ -3,6 +3,7 @@ import os
 from src.dnf.androws import install as install_androws
 from src.dnf.log_noise import install as install_log_noise
 from src.ui.section_patch import install as install_section_patch
+from src.ui.task_sections import install as install_task_sections
 from src.ui.style.install import install as install_ui_style
 
 
@@ -36,8 +37,10 @@ install_log_noise()
 install_ui_style()
 # 允许自定义页声明 section（「显示设置」挂在「开发」分组）
 install_section_patch()
+# 任务页分区：自动/手动/其他
+install_task_sections()
 
-version = "1.6.6"
+version = "1.7.0"
 # 上传时由 scripts/bump_version.py 与 pyproject.toml 同步，打包时 PyAppify 也可能覆盖
 
 gui_config = {

@@ -114,6 +114,11 @@ class CharProgressTab(StyledTab):
         self._detail_rows: dict[str, DetailRow] = {}
         self._selected_index = None
         self._syncing = False
+        # 自动刷新：页面显示着就每 2 秒看一次状态文件，有变化才重建列表
+        self._signature = None
+        self._auto_timer = QTimer(self)
+        self._auto_timer.setInterval(2000)
+        self._auto_timer.timeout.connect(self._auto_refresh)
 
         self.header = PageHeader(
             '角色进度',
@@ -251,10 +256,25 @@ class CharProgressTab(StyledTab):
         return detail_card
 
     # ------------------------------------------------------------------ 数据
+    @staticmethod
+    def _make_signature(rows, state) -> tuple:
+        """进度快照：只有它变了才重建列表，避免定时刷新把界面刷得闪。"""
+        return (
+            state.get('date'),
+            state.get('current'),
+            tuple(
+                (row.get('index'), row.get('name'), row.get('done'),
+                 tuple(row.get('marks') or ()), tuple(row.get('reasons') or ()),
+                 bool(row.get('current')))
+                for row in rows
+            ),
+        )
+
     def refresh(self):
         rows = daily_state.progress_rows()
         state = daily_state.load_state()
         self._rows = rows
+        self._signature = self._make_signature(rows, state)
         self.header.set_meta(_format_date(state.get('date')))
 
         done = sum(row['done'] for row in rows)
@@ -302,6 +322,10 @@ class CharProgressTab(StyledTab):
             self.list_layout.addWidget(Label('暂无角色', 'secondary'))
 
         target = current if current is not None else (self._rows[0]['index'] if self._rows else None)
+        # 定时刷新重建行时，如果用户正停在某个角色上就继续停在它上，别跳回当前角色
+        if (self._selected_index is not None
+                and any(row['index'] == self._selected_index for row in self._rows)):
+            target = self._selected_index
         self._select(target)
 
     @staticmethod
@@ -442,4 +466,26 @@ class CharProgressTab(StyledTab):
     def showEvent(self, event):
         super().showEvent(event)
         # 每次切到这一页都重新读一次，任务跑完回来能直接看到最新进度
+        self.refresh()
+        if not self._auto_timer.isActive():
+            self._auto_timer.start()
+
+    def hideEvent(self, event):
+        # 页面不可见时停掉定时器，不占资源
+        if self._auto_timer.isActive():
+            self._auto_timer.stop()
+        super().hideEvent(event)
+
+    def _auto_refresh(self):
+        """批量任务运行中定时刷新：状态没变就不动，变了才重建。"""
+        if not self.isVisible():
+            return
+        rows = daily_state.progress_rows()
+        if not rows and self._rows:
+            # 文件正被写入/读失败时不把已有列表清空
+            return
+        state = daily_state.load_state()
+        signature = self._make_signature(rows, state)
+        if signature == self._signature:
+            return
         self.refresh()
