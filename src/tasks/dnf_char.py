@@ -38,11 +38,16 @@ PANEL_TITLE_ROI = (0.30, 0.05, 0.42, 0.10)
 ROWS_ROI = (0.04, 0.21, 0.92, 0.66)
 #: 「神秘商店」列（「可刷新」/倒计时）
 MYSTIC_COLUMN_ROI = (0.39, 0.21, 0.12, 0.66)
-#: 昵称列
-NAME_COLUMN_ROI = (0.10, 0.21, 0.20, 0.66)
+#: 昵称列（含行首头像上的「在线」角标）
+NAME_COLUMN_ROI = (0.06, 0.21, 0.26, 0.66)
+#: 「神秘商店」表头（确认列页签上能看到神秘商店列）
+SHOP_HEADER_ROI = (0.34, 0.14, 0.24, 0.10)
+#: 面板左侧 ``‹`` 列页签切换按钮
+SHOP_PAGE_PREV = (0.045, 0.53)
 #: 底部「开始游戏」
 START_GAME_ROI = (0.72, 0.84, 0.24, 0.14)
-#: 面板左右两侧的 ``‹ ›`` 切的是列页签（疲劳值/神秘商店 ↔ 复仇草原/吞噬之谷…），不要点
+#: 面板左右两侧的 ``‹ ›`` 切的是列页签（疲劳值/神秘商店 ↔ 复仇草原/吞噬之谷…）；
+#: 只在确认「神秘商店」表头不可见时点左侧 ``‹`` 切回带神秘商店的那一页
 #: 行内点击位置（避开右侧数值列）
 ROW_CLICK_X = 0.30
 #: 列表滚动：从这一行滑到另一行（屏幕高度比例，步长故意小于一屏，让被截断的行下次完整出现）
@@ -55,8 +60,10 @@ REFRESHABLE_TEXT = '可刷新'
 COUNTDOWN_RE = re.compile(r'\d{1,2}:\d{2}:\d{2}')
 #: 抗魔值（``244,871`` / ``198.214``）——不是昵称
 ANTIMAGIC_RE = re.compile(r'^\d{1,3}[,.]\d{3}$')
-#: 行内不是昵称的文字（套装名、纯数字等）
-NAME_NOISE = ('套装', '级', '每日', '每周')
+ANTIMAGIC_INLINE_RE = re.compile(r'\d{1,3}\s*[,.]\s*\d{3}')
+#: 行内不是昵称的文字（套装名、纯数字、在线角标等）
+NAME_NOISE = ('套装', '级', '每日', '每周', '在线')
+NAME_PLACEHOLDERS = ('创建角色', '删除角色', '新建角色')
 
 #: 日常选项：中文勾选名 → 全局配置选项名 / 模块 / 类名 / 进度表类型
 DAILY_CHOICES = (
@@ -124,7 +131,13 @@ class DnfSwitchCharacterTask(DnfBaseTask):
         text = (text or '').strip()
         if len(text) < 2 or text.isdigit() or ANTIMAGIC_RE.match(text):
             return False
+        if ANTIMAGIC_INLINE_RE.search(text) or ',' in text or '，' in text:
+            # 抗魔值行（例如「❄214,129元素圣灵」）不是昵称
+            return False
         if any(noise in text for noise in NAME_NOISE):
+            return False
+        if any(placeholder in text for placeholder in NAME_PLACEHOLDERS):
+            # 列表底部的「创建角色」占位行不是角色
             return False
         return not any(char.isdigit() for char in text[:1])
 
@@ -168,10 +181,10 @@ class DnfSwitchCharacterTask(DnfBaseTask):
                 row['index'] = guesses[0]
 
     def pick_name(self, names, row_y, roster_names=None):
-        """在一行里挑出昵称：优先命中角色名单的候选，否则取最靠上的那个。"""
+        """在一行里挑出昵称：优先命中角色名单的候选，否则取最长的候选（昵称比职业/角标长）。"""
         candidates = [box for box in names
                       if self.is_name_text(box.name) and abs(box.y + box.height / 2 - row_y) < 50]
-        candidates.sort(key=lambda box: box.y)
+        candidates.sort(key=lambda box: (-len(self.name_key(box.name)), box.y))
         if not candidates:
             return ''
         if roster_names is None:
@@ -187,9 +200,14 @@ class DnfSwitchCharacterTask(DnfBaseTask):
 
         列表滚动时最上面一行会被截掉一半，名字 OCR 出来是残字，因此行中心太靠近
         区域顶部/底部的行一律忽略，避免把残行当成新角色。
+
+        行优先从「神秘商店」列的「可刷新」/倒计时文字定位；如果这一列没认到
+        （列页签停在别的页，或这个账号的界面里这一列内容不一样），再用昵称列兜底，
+        这样批量任务仍能靠昵称找到角色。
         """
         top_limit = self.height * (ROWS_ROI[1] + 0.03)
         bottom_limit = self.height * (ROWS_ROI[1] + ROWS_ROI[3] - 0.03)
+        row_tolerance = max(self.height * 0.05, 25)
         states = self.ocr_roi(MYSTIC_COLUMN_ROI, log=False)
         names = self.ocr_roi(NAME_COLUMN_ROI, log=False)
         roster_names = daily_state.roster_names()
@@ -201,7 +219,7 @@ class DnfSwitchCharacterTask(DnfBaseTask):
             y = box.y + box.height // 2
             if not (top_limit <= y <= bottom_limit):
                 continue
-            if any(abs(y - row['y']) < 25 for row in rows):
+            if any(abs(y - row['y']) < row_tolerance for row in rows):
                 continue
             rows.append({
                 'y': y,
@@ -210,8 +228,31 @@ class DnfSwitchCharacterTask(DnfBaseTask):
                 'state': text,
                 'is_refreshable_box': box,
             })
+        # 神秘商店列认不出来的行（列页签不同、账号没开这列等）用昵称列兜底补上。
+        name_boxes = []
+        for box in names:
+            if not self.is_name_text(box.name):
+                continue
+            y = box.y + box.height // 2
+            if top_limit <= y <= bottom_limit:
+                name_boxes.append((y, box))
+        for y, box in sorted(name_boxes, key=lambda item: item[0]):
+            if any(abs(y - row['y']) < row_tolerance for row in rows):
+                continue
+            rows.append({
+                'y': y,
+                'name': '',
+                'refreshable': False,
+                'state': '',
+            })
         rows.sort(key=lambda row: row['y'])
+        online_ys = [box.y + box.height // 2 for box in names
+                     if '在线' in (box.name or '').replace(' ', '')]
+        online_tolerance = max(self.height * 0.07, 35)
         for row in rows:
+            row['online'] = any(abs(y - row['y']) <= online_tolerance for y in online_ys)
+            if not row['name']:
+                row['name'] = self.pick_name(names, row['y'], roster_names=roster_names)
             row['index'] = self.match_roster_index(row['name'])
         self.fill_row_indices(rows)
         for row in rows:
@@ -287,15 +328,48 @@ class DnfSwitchCharacterTask(DnfBaseTask):
             self.refresh_frame()
         return True
 
+    def shop_column_visible(self):
+        """当前列页签上是否能看到「神秘商店」列。"""
+        return self.ocr_match('神秘商店', box=self.box_rel(SHOP_HEADER_ROI)) is not None
+
+    def ensure_shop_column(self, max_clicks=8):
+        """切列页签，直到「神秘商店」列可见（列页签不对时「切换到可刷新角色」会找不到人）。"""
+        for _ in range(max_clicks + 1):
+            self.refresh_frame()
+            if self.shop_column_visible():
+                return True
+            self.click_relative(SHOP_PAGE_PREV[0], SHOP_PAGE_PREV[1], after_sleep=0.8,
+                                name='切列页签')
+        return self.shop_column_visible()
+
+    def wait_scan_rows(self, attempts=12, interval=0.4):
+        """等选角列表加载出来。
+
+        面板刚打开时标题、按钮先出现，角色行可能还在加载；这时 OCR 一行都认不到，
+        不能直接判定「没找到角色」，要轮询几秒等列表渲染完。
+        """
+        for attempt in range(attempts):
+            self.refresh_frame()
+            rows = self.scan_rows()
+            if rows:
+                return rows
+            if attempt < attempts - 1:
+                self.sleep(interval)
+        return []
+
     def find_next_refreshable(self, max_scrolls=8, exclude=None):
         """从头往下找第一个「可刷新」的行；``exclude`` 里 ``row_key()`` 命中的行跳过。"""
         excluded = {key for key in (exclude or ()) if key != ''}
+        self.ensure_shop_column()
         self.scroll_to_top()
         previous = None
         for step in range(max_scrolls + 1):
             self.check_stop()
-            self.refresh_frame()
-            rows = self.scan_rows()
+            if step == 0:
+                rows = self.wait_scan_rows()
+            else:
+                self.refresh_frame()
+                rows = self.scan_rows()
             self.log_info(f'第 {step + 1} 屏识别到 {len(rows)} 行：'
                           + ', '.join(f'{row["name"] or "?"}={row["state"]}' for row in rows))
             for row in rows:
@@ -441,31 +515,46 @@ class DnfBatchDailyTask(DnfSwitchCharacterTask):
     def scan_for_character(self, index, name, max_scrolls=None):
         """在选角面板里往下找名单序号 ``index`` 的那一行，找不到返回 ``None``。
 
-        面板一屏放不下所有角色，所以要一屏一屏往下滑；滑到「这一屏和上一屏一模一样」
-        就说明到底了。行的序号是 OCR 昵称模糊匹配出来的，没匹配上时再按昵称原文兜底。
+        打开面板时当前在线角色在屏幕中间，下一个角色连同前 3 个角色都在可见区域，
+        所以先直接匹配当前屏幕，命中就不滚动列表；没命中再从当前位置往下翻屏，
+        翻到「这一屏和上一屏一模一样」就说明到底了。
         """
         if max_scrolls is None:
             roster_size = max(len(daily_state.load_roster() or []), 1)
             max_scrolls = min(16, max(3, roster_size // 3 + 2))
         key = self.name_key(name)
         previous = None
+        # 打开挑战进度时，当前在线的角色总在屏幕中间，名单里紧挨着的下一个角色
+        # 就在可见区域内；先直接看当前屏幕，命中就不滚动列表，没命中再从当前位置往下翻。
+        rows = self.wait_scan_rows()
         for step in range(max_scrolls + 1):
             self.check_stop()
-            self.refresh_frame()
-            rows = self.scan_rows()
-            for row in rows:
-                if row.get('index') == index:
-                    return row
-            if key:
-                for row in rows:
-                    if self.name_key(row.get('name')) == key:
-                        return row
+            if step:
+                self.refresh_frame()
+                rows = self.scan_rows()
+            if not rows:
+                self.log_warning('选角面板里没有识别到任何角色行（昵称列和神秘商店列都没认出来）')
+            found = self._match_panel_row(rows, index, key)
+            if found is not None:
+                return found
             names = tuple(row.get('name') or '' for row in rows)
             if not rows or names == previous:
                 break
             previous = names
             self.log_info(f'第 {step + 1} 屏没有 {daily_state.format_character(index, name)}，往下滑')
             self.scroll_rows()
+        return None
+
+    @staticmethod
+    def _match_panel_row(rows, index, key):
+        """在已识别的面板行里找目标：优先名单序号，其次昵称原文（去 OCR 噪声后）相同。"""
+        for row in rows:
+            if row.get('index') == index:
+                return row
+        if key:
+            for row in rows:
+                if DnfSwitchCharacterTask.name_key(row.get('name')) == key:
+                    return row
         return None
 
     def switch_to_character(self, target):

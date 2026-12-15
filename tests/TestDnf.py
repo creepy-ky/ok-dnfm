@@ -1172,6 +1172,23 @@ class TestChatPanelGuards(unittest.TestCase):
         finder = source[source.index('def find_next_refreshable'):source.index('def switch_character')]
         self.assertIn('self.scroll_to_top()', finder)
 
+    def test_batch_scan_uses_visible_screen_without_scrolling_to_top(self):
+        source = self._source('src/tasks/dnf_char.py')
+        scanner = source[source.index('def scan_for_character'):source.index('def switch_to_character')]
+        self.assertNotIn('self.scroll_to_top()', scanner)
+        self.assertIn('self.wait_scan_rows()', scanner)
+
+    def test_batch_scan_waits_for_list_load(self):
+        source = self._source('src/tasks/dnf_char.py')
+        scanner = source[source.index('def scan_for_character'):source.index('def switch_to_character')]
+        self.assertIn('self.wait_scan_rows()', scanner)
+        self.assertIn('def wait_scan_rows', source)
+
+    def test_switch_character_uses_shop_column_guard(self):
+        source = self._source('src/tasks/dnf_char.py')
+        finder = source[source.index('def find_next_refreshable'):source.index('def switch_character')]
+        self.assertIn('self.ensure_shop_column()', finder)
+
     def test_batch_aborts_after_two_switch_failures(self):
         source = self._source('src/tasks/dnf_char.py')
         self.assertIn('switch_failures += 1', source)
@@ -1181,3 +1198,251 @@ class TestChatPanelGuards(unittest.TestCase):
         source = self._source('src/tasks/dnf_mystic.py')
         shop = source[source.index('def is_mystic_shop'):source.index('def _refresh_text')]
         self.assertIn('and self._free_counter', shop)
+
+
+class TestCharPanelScanFallback(unittest.TestCase):
+    """选角面板的行识别不依赖神秘商店列：该列认不出时用昵称列兜底。"""
+
+    @staticmethod
+    def _box(name, y, height=20):
+        return SimpleNamespace(name=name, y=y, height=height)
+
+    @staticmethod
+    def _task(states, names):
+        from src.tasks import dnf_char
+        class _StubTask(dnf_char.DnfSwitchCharacterTask):
+            # width/height/frame 在基类是只读 property，这里用类属性盖掉
+            width = 1360
+            height = 762
+            frame = None
+
+        task = object.__new__(_StubTask)
+        task.ocr_roi = lambda roi, log=False: states if roi == dnf_char.MYSTIC_COLUMN_ROI else names
+        return task
+
+    def _patches(self):
+        roster = [{'index': 1, 'name': '清浅酒洗涟漪'}, {'index': 2, 'name': '芙若芊芷茹芸'}]
+        return [
+            mock.patch.object(daily_state, 'load_roster', lambda: roster),
+            mock.patch.object(daily_state, 'roster_names', lambda: [item['name'] for item in roster]),
+        ]
+
+    def test_rows_fall_back_to_name_column_when_mystic_column_empty(self):
+        names = [self._box('清浅酒洗涟漪', 180), self._box('芙若芊芷茹芸', 236),
+                 self._box('天帝', 200), self._box('244,871', 180), self._box('套装 I', 180),
+                 self._box('正线', 185)]
+        task = self._task([], names)
+        first, second = self._patches()
+        with first, second:
+            rows = task.scan_rows()
+        self.assertEqual([1, 2], [row['index'] for row in rows])
+        self.assertEqual(['清浅酒洗涟漪', '芙若芊芷茹芸'], [row['name'] for row in rows])
+        self.assertTrue(all(not row['refreshable'] for row in rows))
+
+    def test_rows_use_mystic_column_when_available(self):
+        states = [self._box('可刷新', 180), self._box('09:04:04', 236)]
+        names = [self._box('清浅酒洗涟漪', 180), self._box('芙若芊芷茹芸', 236)]
+        task = self._task(states, names)
+        first, second = self._patches()
+        with first, second:
+            rows = task.scan_rows()
+        self.assertEqual(2, len(rows))
+        self.assertEqual(['清浅酒洗涟漪', '芙若芊芷茹芸'], [row['name'] for row in rows])
+        self.assertTrue(rows[0]['refreshable'])
+        self.assertEqual('09:04:04', rows[1]['state'])
+
+    def test_rows_mix_mystic_and_name_fallback(self):
+        states = [self._box('可刷新', 180)]
+        names = [self._box('清浅酒洗涟漪', 180), self._box('芙若芊芷茹芸', 236)]
+        task = self._task(states, names)
+        first, second = self._patches()
+        with first, second:
+            rows = task.scan_rows()
+        self.assertEqual([1, 2], [row['index'] for row in rows])
+        self.assertEqual('', rows[1]['state'])
+
+    def test_wait_scan_rows_polls_until_list_loads(self):
+        calls = []
+        task = self._task([], [])
+        task.refresh_frame = lambda: None
+        task.sleep = lambda seconds: None
+
+        def fake_scan():
+            calls.append(1)
+            return [{'name': '清浅酒洗涟漪'}] if len(calls) >= 3 else []
+
+        task.scan_rows = fake_scan
+        rows = task.wait_scan_rows(attempts=12)
+        self.assertEqual(3, len(calls))
+        self.assertEqual('清浅酒洗涟漪', rows[0]['name'])
+
+    def test_wait_scan_rows_gives_up_after_attempts(self):
+        calls = []
+        task = self._task([], [])
+        task.refresh_frame = lambda: None
+        task.sleep = lambda seconds: None
+        task.scan_rows = lambda: calls.append(1) or []
+        self.assertEqual([], task.wait_scan_rows(attempts=4))
+        self.assertEqual(4, len(calls))
+
+    def test_rows_mark_online_row_from_badge(self):
+        states = [self._box('可刷新', 180), self._box('可刷新', 236)]
+        names = [self._box('在线', 170), self._box('清浅酒洗涟漪', 180),
+                 self._box('芙若芊芷茹芸', 236)]
+        task = self._task(states, names)
+        first, second = self._patches()
+        with first, second:
+            rows = task.scan_rows()
+        self.assertTrue(rows[0]['online'])
+        self.assertFalse(rows[1]['online'])
+        self.assertEqual(['清浅酒洗涟漪', '芙若芊芷茹芸'], [row['name'] for row in rows])
+
+    def test_name_text_rejects_antimagic_and_placeholder(self):
+        task = self._task([], [])
+        self.assertFalse(task.is_name_text('❄214,129元素圣灵'))
+        self.assertFalse(task.is_name_text('创建角色'))
+        self.assertTrue(task.is_name_text('清浅酒洗涟漪'))
+
+    def test_rows_ignore_antimagic_line_and_placeholder(self):
+        names = [self._box('清浅酒洗涟漪', 180), self._box('❄214,129元素圣灵', 205),
+                 self._box('创建角色', 300)]
+        task = self._task([], names)
+        first, second = self._patches()
+        with first, second:
+            rows = task.scan_rows()
+        self.assertEqual(1, len(rows))
+        self.assertEqual('清浅酒洗涟漪', rows[0]['name'])
+
+
+class TestBatchSwitchSimulation(unittest.TestCase):
+    """模拟批量-角色日常：跑完一个角色的日常后，按昵称匹配选角面板并顺序切到下一个角色。"""
+
+    ROSTER = [
+        {'index': 1, 'name': '清浅酒洗涟漪'},
+        {'index': 2, 'name': '芙若芊芷茹芸'},
+        {'index': 3, 'name': '迹逝迁遥迎返'},
+    ]
+    LABELS = ['商城', '喊话']
+    # 面板上 OCR 出来的昵称：1 号故意带错字，验证模糊匹配
+    PANEL_NAMES = {1: '清浅酒洗涟旖', 2: '芙若芊芷茹芸', 3: '迹逝迁遥迎返'}
+
+    def _run_batch(self, done_marks=None):
+        from src.tasks import dnf_char
+
+        roster = self.ROSTER
+        done = {item['index']: list((done_marks or {}).get(item['index'], [False] * len(daily_state.KINDS)))
+                for item in roster}
+        events, lines, clicked, scrolled = [], [], [], []
+        current = {'index': None}
+
+        task = dnf_char.DnfBatchDailyTask.__new__(dnf_char.DnfBatchDailyTask)
+        task.default_config = {}
+        task.config = {}
+        task._enabled_when_started = None
+
+        def scan_rows():
+            rows = []
+            for position, entry in enumerate(roster):
+                display = self.PANEL_NAMES[entry['index']]
+                rows.append({
+                    'y': 200 + position * 56,
+                    'name': display,
+                    'refreshable': False,
+                    'state': '',
+                    'index': task.match_roster_index(display),
+                })
+            return rows
+
+        def click_row(row):
+            clicked.append(row['index'])
+
+        def tap_start_game():
+            if clicked:
+                events.append(('switch', clicked[-1]))
+            return True
+
+        class_to_kind = {class_name: kind for _label, _option, _module, class_name, kind
+                         in dnf_char.DAILY_CHOICES}
+
+        def run_child_task(task_class):
+            kind = class_to_kind[task_class.__name__]
+            done[current['index']][daily_state.KINDS.index(kind)] = True
+            events.append(('task', current['index'], kind))
+            return True
+
+        def set_current_index(index):
+            current['index'] = int(index)
+            events.append(('current', current['index']))
+
+        def mark_done(kind, reason=None, index=None):
+            target = current['index'] if index is None else int(index)
+            done[target][daily_state.KINDS.index(kind)] = True
+            return True
+
+        task.check_stop = lambda: None
+        task.ensure_game_ready = lambda: None
+        task.finish = lambda: None
+        task.info_set = lambda *args, **kwargs: None
+        task.log_info = lambda message: lines.append(message)
+        task.log_warning = lambda message: lines.append(message)
+        task.log_error = lambda message: lines.append(message)
+        task.open_char_panel = lambda: True
+        task.close_char_panel = lambda: None
+        task.scroll_to_top = lambda: scrolled.append('top')
+        task.scroll_rows = lambda: scrolled.append('down')
+        task.wait_scan_rows = scan_rows
+        task.scan_rows = scan_rows
+        task.click_row = click_row
+        task.tap_start_game = tap_start_game
+        task.wait_town = lambda: True
+        task.run_child_task = run_child_task
+
+        patches = [
+            mock.patch.object(daily_state, 'load_roster', lambda: roster),
+            mock.patch.object(daily_state, 'roster_names', lambda: [item['name'] for item in roster]),
+            mock.patch.object(daily_state, 'roster_name',
+                              lambda index: next((item['name'] for item in roster
+                                                  if item['index'] == index), '')),
+            mock.patch.object(daily_state, 'format_character',
+                              lambda index, name=None: f'{index:02d}.{name or ""}'),
+            mock.patch.object(daily_state, 'daily_labels_for', lambda index: self.LABELS),
+            mock.patch.object(daily_state, 'done_of',
+                              lambda index: list(done.get(int(index), [False] * len(daily_state.KINDS)))),
+            mock.patch.object(daily_state, 'current_index', lambda: current['index']),
+            mock.patch.object(daily_state, 'set_current_index', set_current_index),
+            mock.patch.object(daily_state, 'mark_done', mark_done),
+            mock.patch.object(daily_state, 'mark_skipped', lambda *args, **kwargs: False),
+            mock.patch.object(daily_state, 'write_progress_markdown', lambda: None),
+            mock.patch.object(daily_state, 'record_time', lambda *args, **kwargs: None),
+            mock.patch.dict(os.environ, {'DNFM_DRY_RUN': '0'}, clear=False),
+        ]
+        for patch in patches:
+            patch.start()
+        try:
+            self.assertTrue(task.run())
+        finally:
+            for patch in reversed(patches):
+                patch.stop()
+        return events, done, lines, scrolled
+
+    def test_completes_tasks_then_switches_in_roster_order(self):
+        events, done, _lines, scrolled = self._run_batch()
+
+        # 切换顺序 = 名单顺序（1 号靠模糊匹配 OCR 错字「清浅酒洗涟旖」认出）
+        self.assertEqual([1, 2, 3], [event[1] for event in events if event[0] == 'switch'])
+        # 当前屏幕能看到下一个角色，不需要滚动列表
+        self.assertEqual([], scrolled)
+        # 每个角色先跑完勾选的日常，再切下一个
+        self.assertEqual(
+            [('task', 1, 'shop'), ('task', 1, 'shout'),
+             ('task', 2, 'shop'), ('task', 2, 'shout'),
+             ('task', 3, 'shop'), ('task', 3, 'shout')],
+            [event for event in events if event[0] == 'task'])
+        for index in (1, 2, 3):
+            self.assertTrue(done[index][daily_state.KINDS.index('shop')])
+            self.assertTrue(done[index][daily_state.KINDS.index('shout')])
+            self.assertFalse(done[index][daily_state.KINDS.index('mail')])
+
+    def test_fully_done_character_is_skipped_before_switch(self):
+        events, _done, _lines, _scrolled = self._run_batch({2: [True] * len(daily_state.KINDS)})
+        self.assertEqual([1, 3], [event[1] for event in events if event[0] == 'switch'])
