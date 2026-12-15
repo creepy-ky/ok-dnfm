@@ -145,6 +145,34 @@ class TestDailyState(unittest.TestCase):
         self.assertEqual(['—', '—', '—', '—', '—'], second['marks'])
         self.assertFalse(second['current'])
 
+    def test_record_time_and_progress_rows(self):
+        # 「角色进度」页面：每个角色的每个日常用时（秒）
+        daily_state.set_current_index(1)
+        daily_state.record_time('shop', 12.34)
+        daily_state.record_time('mystic', 95.2)
+        rows = daily_state.progress_rows()
+        first = rows[0]
+        self.assertEqual(12.3, first['times'][daily_state.KINDS.index('shop')])
+        self.assertEqual(95.2, first['times'][daily_state.KINDS.index('mystic')])
+        self.assertIsNone(first['times'][daily_state.KINDS.index('shout')])
+        self.assertIsNone(rows[1]['times'][0])
+        daily_state.reset_character(1)
+        self.assertIsNone(daily_state.progress_rows()[0]['times'][0])
+
+    def test_daily_task_run_records_time(self):
+        class _FakeDailyTask(DnfBaseTask):
+            DAILY_KIND = 'shop'
+
+            def run(self):
+                return True
+
+        daily_state.set_current_index(1)
+        task = object.__new__(_FakeDailyTask)
+        self.assertTrue(task.run())
+        entry = daily_state.load_state()['chars']['1']
+        self.assertIn('shop_seconds', entry)
+        self.assertGreaterEqual(entry['shop_seconds'], 0)
+
 
 class TestPerCharacterDailyChoices(unittest.TestCase):
     """批量-角色日常按「角色设置」里每个角色的勾选执行。"""
@@ -645,17 +673,20 @@ class TestProgressSignature(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        from src.ui import CharProgressTab as tab_module
         from src.ui.CharProgressTab import CharProgressTab
         cls._make = staticmethod(CharProgressTab._make_signature)
         cls._pick = staticmethod(CharProgressTab._target_selection)
+        cls._fmt = staticmethod(tab_module._format_duration)
 
-    def _rows(self, done=0, marks=None):
+    def _rows(self, done=0, marks=None, times=None):
         return [{
             'index': 1,
             'name': '清浅酒洗涟漪',
             'done': done,
             'marks': marks or ('', '', '', '', ''),
             'reasons': ('', '', '', '', ''),
+            'times': times or (None, None, None, None, None),
             'current': True,
         }]
 
@@ -675,6 +706,17 @@ class TestProgressSignature(unittest.TestCase):
             self._make(rows, {'date': '2026-12-14'}),
             self._make(rows, {'date': '2026-12-15'}),
         )
+
+    def test_signature_changes_when_time_changes(self):
+        state = {'date': '2026-12-14', 'current': 1}
+        before = self._make(self._rows(), state)
+        after = self._make(self._rows(times=(12.3, None, None, None, None)), state)
+        self.assertNotEqual(before, after)
+
+    def test_format_duration(self):
+        self.assertEqual('12.3 秒', self._fmt(12.34))
+        self.assertEqual('1 分 35 秒', self._fmt(95))
+        self.assertEqual('', self._fmt(None))
 
     def _two_rows(self):
         return [dict(self._rows()[0], index=1), dict(self._rows()[0], index=2)]
@@ -875,6 +917,29 @@ class TestMysticParsing(unittest.TestCase):
         self.assertEqual(bought, 0)
         self.assertLessEqual(refreshed, 5)
         self.assertEqual(remaining, 5)
+
+    def test_refresh_round_numbers_follow_refreshes_not_purchases(self):
+        """「第 N 轮」只跟免费刷新走：购买后重新看页面不算新的一轮，也不会超过 5 轮。"""
+        task = self._runner_task([5, 5, 5, 4, 4, 3, 3, 2, 2, 1, 1, 0, 0], limit=5)
+        lines = []
+        task.log_info = lines.append
+        task.log_warning = lines.append
+        pending_buy = [True]
+        task.buy_button = lambda: 'buy' if pending_buy else None
+
+        def _buy():
+            pending_buy.pop(0)
+            return True
+
+        task.buy_current_cart = _buy
+        bought, refreshed, remaining = task.refresh_and_buy()
+        self.assertEqual(bought, 1)
+        self.assertEqual(refreshed, 5)
+        self.assertEqual(remaining, 0)
+        self.assertEqual(1, sum(1 for line in lines if line.startswith('第 1 轮')))
+        for number in range(1, 6):
+            self.assertTrue(any(line.startswith(f'第 {number} 轮') for line in lines), lines)
+        self.assertFalse(any('第 6 轮' in line for line in lines), lines)
 
 
 class TestRosterEdit(unittest.TestCase):

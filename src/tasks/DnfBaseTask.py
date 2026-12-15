@@ -10,6 +10,7 @@
 3. **回到城镇**：原 ``EnsureReturnToTown`` 的等价实现（点返回箭头 / 关键盘返回键 / 等动画）。
 """
 
+import functools
 import os
 import time
 
@@ -19,7 +20,7 @@ from ok.task.exceptions import TaskDisabledException
 from ok.task.task import BaseTask
 from ok.util.logger import Logger
 
-from src.dnf import androws
+from src.dnf import androws, daily_state
 from src.dnf.androws import display_for_input
 from src.dnf.log_noise import apply as apply_log_noise
 
@@ -51,8 +52,37 @@ CHAT_TAB_TEXTS = ('综合', '招募', '私信')
 CHAT_CLOSE_ROI = (0.50, 0.04, 0.14, 0.13)
 
 
+def _wrap_daily_timing(cls):
+    """给带 ``DAILY_KIND`` 的任务子类包一层计时，把每次 run 的用时写进角色进度。"""
+    kind = cls.__dict__.get('DAILY_KIND')
+    run = cls.__dict__.get('run')
+    if not kind or not callable(run) or getattr(run, '_records_daily_time', False):
+        return
+
+    @functools.wraps(run)
+    def timed_run(self, *args, **kwargs):
+        started = time.monotonic()
+        try:
+            return run(self, *args, **kwargs)
+        finally:
+            try:
+                daily_state.record_time(kind, time.monotonic() - started)
+            except Exception:  # 统计失败不能影响任务本身
+                logger.exception('记录任务用时失败')
+
+    timed_run._records_daily_time = True
+    cls.run = timed_run
+
+
 class DnfBaseTask(BaseTask):
     """所有 DNF 任务共用的基类。"""
+
+    #: 该子类对应的日常类别（见 ``daily_state.KINDS``）；None 表示不计入角色进度用时
+    DAILY_KIND = None
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        _wrap_daily_timing(cls)
 
     #: 左上角标题栏里能认出来的界面（点左上角返回箭头退出）
     PANEL_TITLES = ('神秘商店', '商城', '背包', '邮箱', '拍卖行', '图鉴', '成就')

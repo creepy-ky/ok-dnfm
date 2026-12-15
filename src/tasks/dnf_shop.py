@@ -44,6 +44,8 @@ EMPTY_TIP_ROI = (0.12, 0.28, 0.76, 0.42)
 
 class DnfShopSpecialFollowTask(DnfBaseTask):
 
+    DAILY_KIND = 'shop'
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = '商城-特别关注'

@@ -43,6 +43,8 @@ REWARD_TEXTS = ('获得道具', '获得了', '分解成功')
 
 class DnfDismantleTask(DnfBaseTask):
 
+    DAILY_KIND = 'dismantle'
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = '分解-装备分解'

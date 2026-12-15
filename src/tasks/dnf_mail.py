@@ -19,6 +19,8 @@ from src.tasks.DnfBaseTask import DnfBaseTask
 
 class DnfMailClaimTask(DnfBaseTask):
 
+    DAILY_KIND = 'mail'
+
     #: 左侧页签上的邮件计数，形如 ``(2/101)``
     _COUNT_RE = re.compile(r'(\d+)\s*/\s*101')
 

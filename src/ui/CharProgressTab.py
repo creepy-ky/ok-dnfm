@@ -82,6 +82,32 @@ def _describe(state: str, reason) -> str:
     return STATE_TEXT[state]
 
 
+def _format_duration(seconds) -> str:
+    """把秒数写成「12.3 秒」「2 分 10 秒」这样的中文用时。"""
+    try:
+        value = float(seconds)
+    except (TypeError, ValueError):
+        return ''
+    if value < 0:
+        return ''
+    if value < 60:
+        return f'{value:.1f} 秒'
+    minutes, rest = divmod(int(round(value)), 60)
+    if minutes < 60:
+        return f'{minutes} 分 {rest} 秒'
+    hours, minutes = divmod(minutes, 60)
+    return f'{hours} 小时 {minutes} 分'
+
+
+def _total_seconds(row) -> float:
+    """该角色今天已经记录到的各项用时之和（秒）。"""
+    total = 0.0
+    for value in row.get('times') or ():
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            total += float(value)
+    return total
+
+
 class CharacterList(QScrollArea):
     """角色列表滚动区。
 
@@ -266,7 +292,8 @@ class CharProgressTab(StyledTab):
             tuple(
                 (row.get('index'), row.get('name'), row.get('done'),
                  tuple(row.get('marks') or ()), tuple(row.get('reasons') or ()),
-                 bool(row.get('current')))
+                  tuple(row.get('times') or ()),
+                  bool(row.get('current')))
                 for row in rows
             ),
         )
@@ -347,14 +374,20 @@ class CharProgressTab(StyledTab):
     @staticmethod
     def _row_subtitle(row) -> str:
         if row['done'] == row['total']:
-            return f"今日 {row['done']}/{row['total']} 已全部完成"
-        for position, mark in enumerate(row['marks']):
-            if mark == '✗':
-                reason = row['reasons'][position]
-                return reason or f"{daily_state.LABELS[daily_state.KINDS[position]]}失败"
-        if row['done'] == 0:
-            return '今天还没开始'
-        return f"今日 {row['done']}/{row['total']}"
+            text = f"今日 {row['done']}/{row['total']} 已全部完成"
+        else:
+            text = ''
+            for position, mark in enumerate(row['marks']):
+                if mark == '✗':
+                    reason = row['reasons'][position]
+                    text = reason or f"{daily_state.LABELS[daily_state.KINDS[position]]}失败"
+                    break
+            if not text:
+                text = '今天还没开始' if row['done'] == 0 else f"今日 {row['done']}/{row['total']}"
+        total = _total_seconds(row)
+        if total > 0:
+            text += f" · 总用时 {_format_duration(total)}"
+        return text
 
     @staticmethod
     def _pill_tone(row) -> str:
@@ -395,10 +428,15 @@ class CharProgressTab(StyledTab):
             return
 
         self.detail_name.setText(f"{target['index']:02d}. {_plain_name(target['name'])}")
-        self.detail_meta.setText(f"今日 {target['done']}/{target['total']}")
+        meta = f"今日 {target['done']}/{target['total']}"
+        total = _total_seconds(target)
+        if total > 0:
+            meta += f" · 总用时 {_format_duration(total)}"
+        self.detail_meta.setText(meta)
         self.detail_pill.setText(f"{target['done']}/{target['total']}")
         self.detail_pill.set_tone(self._pill_tone(target))
 
+        times = target.get('times') or ()
         for position, kind in enumerate(daily_state.KINDS):
             mark = target['marks'][position]
             reason = target['reasons'][position]
@@ -409,8 +447,14 @@ class CharProgressTab(StyledTab):
             row = self._detail_rows.get(kind)
             if row is not None:
                 text = _describe(state, reason)
+                parts = []
                 # 说明跟右边的状态标签一样就没必要再写一遍（「还没跑 / 还没跑」）
-                row.set_description('' if text == status.text() else text)
+                if text != status.text():
+                    parts.append(text)
+                duration = _format_duration(times[position]) if position < len(times) else ''
+                if duration:
+                    parts.append(f'用时 {duration}')
+                row.set_description(' · '.join(parts))
 
     def _reveal_index(self, index):
         widget = self._rows_by_index.get(index)

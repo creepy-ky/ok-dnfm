@@ -57,6 +57,8 @@ FAIL_TEXTS = ('金币不足', '余额不足', '钻石不足', '无法购买', '�
 
 class DnfMysticShopTask(DnfBaseTask):
 
+    DAILY_KIND = 'mystic'
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = '刷新-神秘商店'
@@ -292,6 +294,7 @@ class DnfMysticShopTask(DnfBaseTask):
         bought = 0
         refreshed = 0
         last_remaining = start_remaining
+        shown_round = None
         for loop in range(loops):
             self.check_stop()
             self.refresh_frame()
@@ -299,7 +302,13 @@ class DnfMysticShopTask(DnfBaseTask):
             if remaining is not None:
                 last_remaining = remaining
             cost = self.coin_cost_text()
-            self.log_info(f'第 {loop + 1} 轮：免费刷新剩余 {remaining}，购物车 {cost or "空"}')
+            # 「轮」只跟免费刷新走：购买后重新看页面不算新的一轮
+            if refreshed != shown_round:
+                shown_round = refreshed
+                if refreshed == 0:
+                    self.log_info(f'初始页面：免费刷新剩余 {remaining}，购物车 {cost or "空"}')
+                else:
+                    self.log_info(f'第 {refreshed} 轮：免费刷新剩余 {remaining}，购物车 {cost or "空"}')
             if self.buy_button() is not None:
                 if self.buy_current_cart():
                     bought += 1

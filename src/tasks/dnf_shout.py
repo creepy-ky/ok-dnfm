@@ -47,6 +47,8 @@ SHOUT_TEXT = '1'
 
 class DnfWorldDailyShoutTask(DnfBaseTask):
 
+    DAILY_KIND = 'shout'
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.name = '世界-每日喊话'

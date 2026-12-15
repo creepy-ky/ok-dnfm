@@ -354,6 +354,25 @@ def mark_skipped(kind, reason=None, index=None):
     return True
 
 
+def record_time(kind, seconds, index=None):
+    """记录当前角色（或指定角色）某件日常最近一次的用时（秒）。"""
+    if kind not in KINDS:
+        raise ValueError(f'unknown daily kind {kind}')
+    index = current_index() if index is None else index
+    if index is None:
+        return False
+    try:
+        value = round(float(seconds), 1)
+    except (TypeError, ValueError):
+        return False
+    state = load_state()
+    entry = state['chars'].setdefault(str(index), {})
+    entry[f'{kind}_seconds'] = value
+    save_state(state)
+    write_progress_markdown()
+    return True
+
+
 def is_done(kind, index=None):
     index = current_index() if index is None else index
     if index is None:
@@ -466,6 +485,7 @@ def progress_rows():
         entry = chars.get(str(index)) or {}
         marks = []
         reasons = []
+        times = []
         for kind in KINDS:
             value = entry.get(kind)
             if value is True:
@@ -475,11 +495,13 @@ def progress_rows():
             else:
                 marks.append('—')
             reasons.append(entry.get(f'{kind}_reason'))
+            times.append(entry.get(f'{kind}_seconds'))
         rows.append({
             'index': index,
             'name': format_character(index, character.get('name')),
             'marks': marks,
             'reasons': reasons,
+            'times': times,
             'done': sum(1 for kind in KINDS if entry.get(kind) is True),
             'total': len(KINDS),
             'current': current is not None and int(current) == index,
