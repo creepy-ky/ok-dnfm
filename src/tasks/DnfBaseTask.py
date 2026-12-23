@@ -170,7 +170,7 @@ class DnfBaseTask(BaseTask):
         if exit_event is not None and exit_event.is_set():
             return True
         enabled_now = getattr(self, '_enabled', None)
-        if self._enabled_when_started is None:
+        if getattr(self, '_enabled_when_started', None) is None:
             # 第一次检查发生在任务刚开始跑的时候，记下当时的开关状态，
             # 这样命令行直接 run（没经过 enable）也不会误判成「被停止」。
             self._enabled_when_started = enabled_now
@@ -236,6 +236,11 @@ class DnfBaseTask(BaseTask):
 
     def ensure_game_ready(self, wait_seconds=20):
         """确保 DNF 在前台，画面已唤醒，并且能抓到画面。"""
+        if getattr(self, '_skip_next_game_ready', False):
+            # 批量任务刚确认过城镇已就绪，紧接着跑的子任务不用再花两帧和一次 adb 检查重复确认
+            self._skip_next_game_ready = False
+            self.check_stop()
+            return True
         device_manager = self.executor.device_manager
         if not device_manager.adb_check_in_front([androws.DNF_PACKAGE]):
             self.log_info('DNF 手游不在前台，正在启动…')
@@ -382,6 +387,30 @@ class DnfBaseTask(BaseTask):
         self.check_resolution(width, height)
         return frame
 
+    def refresh_frame_safe(self, tries=3, interval=0.5, quiet=False):
+        """抓一帧，失败时短间隔重试；全部失败返回 False 而不抛异常。
+
+        抓帧（adb screencap）偶尔会失败（模拟器短暂卡顿），原来直接 ``refresh_frame()``
+        会把整个批量任务打断；轮询类等待改用这个方法，抓不到帧就继续等。
+        用户点停止时的 ``TaskDisabledException`` 原样抛出。
+        """
+        for attempt in range(max(int(tries), 1)):
+            self.check_stop()
+            try:
+                self.refresh_frame()
+                return True
+            except TaskDisabledException:
+                raise
+            except Exception as error:  # noqa: BLE001
+                if attempt + 1 >= tries:
+                    if not quiet:
+                        self.log_warning(f'抓取游戏画面失败：{error}')
+                    return False
+                if not quiet and attempt == 0:
+                    self.log_warning(f'抓取游戏画面失败，正在重试：{error}')
+                self.sleep(interval)
+        return False
+
     # ------------------------------------------------------------------ 界面判断
     def find_tpl(self, name, box=None, threshold=0.0, use_gray_scale=False):
         """按 ok-script 的模板匹配找一个模板，返回 Box 或 None。"""
@@ -424,6 +453,14 @@ class DnfBaseTask(BaseTask):
         boxes = self.ocr(box=self.box_rel(roi, name=name))
         return [(box.name or '', box) for box in boxes]
 
+    def ocr_contains(self, text, roi):
+        """ROI 内任一 OCR 文本包含 ``text`` 时返回 True。
+
+        OCR 会把相邻图标文字合并成一个框（顶栏常识别成「商城冒险任务」），
+        所以只关心「有没有这个词」时用子串判断，不要用精确匹配的 ocr_match。
+        """
+        return any(text in value for value, _ in self.ocr_texts(roi))
+
     def wait_for(self, getter, timeout=3.0, interval=0.2):
         """反复抓帧并调用 ``getter()``，返回第一个真值；超时返回最后一次结果。
 
@@ -459,7 +496,9 @@ class DnfBaseTask(BaseTask):
     def close_chat(self, max_tries=5):
         """关掉聊天面板，返回关完之后是否已看不到聊天面板。"""
         for _ in range(max_tries):
-            self.refresh_frame()
+            if not self.refresh_frame_safe(tries=1, quiet=True):
+                self.sleep(0.5)
+                continue
             if not self.is_chat_open():
                 return True
             close = self.find_tpl('chat_close', box=self.box_maa(400, 0, 400, 240), threshold=0.45)
@@ -471,7 +510,7 @@ class DnfBaseTask(BaseTask):
                 self.click_found(close, '关闭聊天', after_sleep=0.8)
             else:
                 self.back(after_sleep=0.8)
-        self.refresh_frame()
+        self.refresh_frame_safe(tries=2, interval=0.4, quiet=True)
         return not self.is_chat_open()
 
     def is_town(self):
@@ -528,13 +567,17 @@ class DnfBaseTask(BaseTask):
         deadline = time.time() + timeout
         while time.time() < deadline:
             self.check_stop()
-            self.refresh_frame()
+            if not self.refresh_frame_safe(tries=1, quiet=True):
+                self.sleep(0.5)
+                continue
             if not self.is_town():
                 self.sleep(0.5)
                 continue
-            mall = self.ocr_match('商城', box=self.box_rel((0.45, 0.0, 0.55, 0.14)))
-            adventure = self.ocr_match('冒险', box=self.box_rel((0.72, 0.84, 0.28, 0.16)))
-            if mall is not None and adventure is not None:
+            # 顶栏相邻图标常被 OCR 合并成一个框（「商城冒险任务」「拍卖行商城冒险任务」），
+            # 精确匹配 '商城' 永远失败，会白白等到超时。这里只判断文字里是否包含。
+            mall_visible = self.ocr_contains('商城', (0.45, 0.0, 0.55, 0.14))
+            adventure_visible = self.ocr_contains('冒险', (0.72, 0.84, 0.28, 0.16))
+            if mall_visible and adventure_visible:
                 self.sleep(0.8)
                 return True
             self.sleep(0.5)
@@ -698,11 +741,13 @@ class DnfBaseTask(BaseTask):
         """
         for attempt in range(max_tries):
             self.check_stop()
-            self.refresh_frame()
+            if not self.refresh_frame_safe(tries=1, quiet=True):
+                self.sleep(0.5)
+                continue
             if self.frame_is_dark():
                 # 跑到一半显示器休眠了，先唤醒再继续判断
                 self.ensure_awake()
-                self.refresh_frame()
+                self.refresh_frame_safe(tries=2, interval=0.4, quiet=True)
             if self.is_town():
                 return True
             if self.close_char_panel():
@@ -722,12 +767,12 @@ class DnfBaseTask(BaseTask):
             self.log_debug(f'按返回键退出当前界面（第 {attempt + 1} 次）')
             self.press_back()
             self.sleep(0.8)
-        self.refresh_frame()
+        self.refresh_frame_safe(tries=2, interval=0.4, quiet=True)
         if self.is_town():
             return True
         if self.tap_known_back_buttons():
             self.sleep(0.8)
-            self.refresh_frame()
+            self.refresh_frame_safe(tries=2, interval=0.4, quiet=True)
         return self.is_town()
 
     # ------------------------------------------------------------------ 任务收尾
@@ -742,6 +787,8 @@ class DnfBaseTask(BaseTask):
             raise RuntimeError(f'任务未注册：{getattr(task_class, "__name__", task_class)}')
         old_info = getattr(task, 'info', None)
         task.info = self.info
+        if getattr(self, '_game_ready_verified', False):
+            task._skip_next_game_ready = True
         try:
             return bool(task.run())
         finally:

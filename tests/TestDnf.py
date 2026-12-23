@@ -1172,11 +1172,15 @@ class TestChatPanelGuards(unittest.TestCase):
         finder = source[source.index('def find_next_refreshable'):source.index('def switch_character')]
         self.assertIn('self.scroll_to_top()', finder)
 
-    def test_batch_scan_uses_visible_screen_without_scrolling_to_top(self):
+    def test_batch_scan_checks_visible_screen_before_scrolling_to_top(self):
         source = self._source('src/tasks/dnf_char.py')
-        scanner = source[source.index('def scan_for_character'):source.index('def switch_to_character')]
-        self.assertNotIn('self.scroll_to_top()', scanner)
+        scanner = source[source.index('def _target_above'):source.index('def switch_to_character')]
         self.assertIn('self.wait_scan_rows()', scanner)
+        self.assertIn('_target_above(rows, index)', scanner)
+        self.assertIn('self.scroll_to_top()', scanner)
+        # 先看当前屏幕；只有目标在上方时才滑到顶部
+        self.assertLess(scanner.index('self.wait_scan_rows()'),
+                        scanner.index('self.scroll_to_top()'))
 
     def test_batch_scan_waits_for_list_load(self):
         source = self._source('src/tasks/dnf_char.py')
@@ -1269,12 +1273,34 @@ class TestCharPanelScanFallback(unittest.TestCase):
 
         def fake_scan():
             calls.append(1)
-            return [{'name': '清浅酒洗涟漪'}] if len(calls) >= 3 else []
+            return [{'index': 1, 'name': '清浅酒洗涟漪'}] if len(calls) >= 3 else []
 
         task.scan_rows = fake_scan
         rows = task.wait_scan_rows(attempts=12)
-        self.assertEqual(3, len(calls))
+        # 第 3 次首次非空、第 4 次再次相同 → 连续两次一致才返回
+        self.assertEqual(4, len(calls))
         self.assertEqual('清浅酒洗涟漪', rows[0]['name'])
+
+    def test_wait_scan_rows_waits_for_partial_rows_to_finish(self):
+        calls = []
+        task = self._task([], [])
+        task.refresh_frame = lambda: None
+        task.sleep = lambda seconds: None
+        partial = [{'index': 8, 'name': '桃榆枝枫林析', 'online': False}]
+        full = [{'index': 8, 'name': '桃榆枝枫林析', 'online': False},
+                {'index': 9, 'name': '线绊纤纺纱缘', 'online': True}]
+
+        def fake_scan():
+            calls.append(1)
+            if len(calls) == 1:
+                return partial
+            return full
+
+        task.scan_rows = fake_scan
+        rows = task.wait_scan_rows(attempts=12)
+        # 第 1 次只有 1 行（动画中），第 2/3 次都是完整的 2 行
+        self.assertEqual(3, len(calls))
+        self.assertEqual(2, len(rows))
 
     def test_wait_scan_rows_gives_up_after_attempts(self):
         calls = []
@@ -1312,6 +1338,195 @@ class TestCharPanelScanFallback(unittest.TestCase):
             rows = task.scan_rows()
         self.assertEqual(1, len(rows))
         self.assertEqual('清浅酒洗涟漪', rows[0]['name'])
+
+    def test_scan_rows_reads_roster_once(self):
+        roster = [{'index': 1, 'name': '清浅酒洗涟漪'}, {'index': 2, 'name': '芙若芊芷茹芸'}]
+        calls = []
+
+        def load_roster():
+            calls.append(1)
+            return roster
+
+        names = [self._box('清浅酒洗涟漪', 180), self._box('芙若芊芷茹芸', 236)]
+        task = self._task([], names)
+        with mock.patch.object(daily_state, 'load_roster', load_roster), \
+                mock.patch.object(daily_state, 'roster_names', lambda: [item['name'] for item in roster]):
+            rows = task.scan_rows()
+        self.assertEqual(1, len(calls))
+        self.assertEqual([1, 2], [row['index'] for row in rows])
+
+
+class TestBatchOptimizations(unittest.TestCase):
+    """批量-角色日常优化：抓帧重试、在线判定、滚动方向与按钮轮询。"""
+
+    @staticmethod
+    def _base_task():
+        task = DnfBaseTask.__new__(DnfBaseTask)
+        task.check_stop = lambda: None
+        task.sleep = lambda seconds: None
+        task.log_warning = lambda message: None
+        task.log_info = lambda message: None
+        return task
+
+    @staticmethod
+    def _batch_task():
+        from src.tasks import dnf_char
+        task = dnf_char.DnfBatchDailyTask.__new__(dnf_char.DnfBatchDailyTask)
+        task.check_stop = lambda: None
+        task.sleep = lambda seconds: None
+        task.log_warning = lambda message: None
+        task.log_info = lambda message: None
+        return task
+
+    def test_refresh_frame_safe_retries_until_success(self):
+        task = self._base_task()
+        calls = []
+
+        def flaky():
+            calls.append(1)
+            if len(calls) < 3:
+                raise Exception('抓取游戏画面失败')
+
+        task.refresh_frame = flaky
+        self.assertTrue(task.refresh_frame_safe(tries=3))
+        self.assertEqual(3, len(calls))
+
+    def test_refresh_frame_safe_returns_false_after_failures(self):
+        task = self._base_task()
+        task.refresh_frame = mock.Mock(side_effect=Exception('抓取游戏画面失败'))
+        self.assertFalse(task.refresh_frame_safe(tries=2))
+        self.assertEqual(2, task.refresh_frame.call_count)
+
+    def test_refresh_frame_safe_propagates_stop_exception(self):
+        from ok.task.exceptions import TaskDisabledException
+        task = self._base_task()
+        task.refresh_frame = mock.Mock(side_effect=TaskDisabledException())
+        with self.assertRaises(TaskDisabledException):
+            task.refresh_frame_safe(tries=3)
+
+    def test_ensure_game_ready_consumes_skip_flag(self):
+        task = self._base_task()
+        task._skip_next_game_ready = True
+        self.assertTrue(task.ensure_game_ready())
+        self.assertFalse(task._skip_next_game_ready)
+
+    def test_run_child_task_skips_child_ready_wait_when_parent_verified(self):
+        parent = self._base_task()
+        parent._game_ready_verified = True
+        parent.info = object()
+        child = SimpleNamespace(run=lambda: True)
+        parent.get_task_by_class = lambda task_class: child
+        self.assertTrue(parent.run_child_task(object))
+        self.assertTrue(child._skip_next_game_ready)
+
+    def test_online_target_skips_click_and_start_game(self):
+        task = self._batch_task()
+        task.open_char_panel = lambda: True
+        task.scan_for_character = lambda index, name: {'index': 1, 'name': '甲', 'online': True, 'state': ''}
+        task.click_row = lambda row: self.fail('在线角色不该点行')
+        task.tap_start_game = lambda: self.fail('在线角色不该点开始游戏')
+        closed, ready = [], []
+        task.close_char_panel = lambda: closed.append(1) or True
+        task.wait_town_ready = lambda timeout=10: ready.append(timeout) or True
+        with mock.patch.object(daily_state, 'format_character', lambda index, name=None: f'{index:02d}.{name}'):
+            self.assertTrue(task.switch_to_character({'index': 1, 'name': '甲'}))
+        self.assertEqual([1], closed)
+        self.assertEqual([10], ready)
+
+    def test_scan_for_character_scrolls_to_top_when_target_is_above(self):
+        task = self._batch_task()
+        rows_page = [{'index': 5, 'name': '戊'}, {'index': 6, 'name': '己'}]
+        top_page = [{'index': 1, 'name': '甲'}]
+        pages = [rows_page, top_page]
+        task.wait_scan_rows = lambda: pages.pop(0)
+        tops = []
+        task.scroll_to_top = lambda: tops.append(1)
+        roster = [{'index': 1, 'name': '甲'}, {'index': 5, 'name': '戊'}, {'index': 6, 'name': '己'}]
+        with mock.patch.object(daily_state, 'load_roster', lambda: roster), \
+                mock.patch.object(daily_state, 'format_character', lambda index, name=None: f'{index:02d}.{name}'):
+            row = task.scan_for_character(1, '甲')
+        self.assertEqual(1, row['index'])
+        self.assertEqual([1], tops)
+
+    def test_scan_for_character_falls_back_to_top_after_down_scan_misses(self):
+        task = self._batch_task()
+        task.wait_scan_rows = lambda: [{'index': None, 'name': ''}]
+        tops = []
+        task.scroll_to_top = lambda: tops.append(1)
+        task._scan_down_for_character = mock.Mock(side_effect=[None, {'index': 1, 'name': '甲'}])
+        with mock.patch.object(daily_state, 'format_character', lambda index, name=None: f'{index:02d}.{name}'):
+            row = task.scan_for_character(1, '甲')
+        self.assertEqual(1, row['index'])
+        self.assertEqual([1], tops)
+
+    def test_wait_town_checks_immediately_without_sleeping_first(self):
+        task = self._batch_task()
+        sleeps = []
+        task.sleep = lambda seconds: sleeps.append(seconds)
+        task.refresh_frame_safe = lambda tries=1, quiet=False: True
+        task.is_town = lambda: True
+        task.wait_town_ready = lambda timeout=10: True
+        self.assertTrue(task.wait_town(timeout=5))
+        self.assertEqual([], sleeps)
+
+    def test_wait_town_recovers_after_capture_failure(self):
+        task = self._batch_task()
+        attempts = []
+
+        def safe(tries=1, quiet=False):
+            attempts.append(1)
+            return len(attempts) >= 2
+
+        task.refresh_frame_safe = safe
+        task.is_town = lambda: True
+        task.sleep = lambda seconds: None
+        task.wait_town_ready = lambda timeout=10: True
+        warnings = []
+        task.log_warning = lambda message: warnings.append(message)
+        self.assertTrue(task.wait_town(timeout=5))
+        self.assertGreaterEqual(len(attempts), 2)
+        self.assertTrue(any('抓取游戏画面失败' in message for message in warnings))
+
+    def test_tap_start_game_polls_until_button_is_enabled(self):
+        task = self._batch_task()
+        task.box_rel = lambda roi: None
+        task.refresh_frame_safe = lambda tries=2, interval=0.3, quiet=True: True
+        task.ocr_match = lambda text, box=None: SimpleNamespace(name='开始游戏')
+        grays = iter([True, False])
+        task.is_gray_button = lambda found: next(grays)
+        task.sleep = lambda seconds: None
+        clicks = []
+        task.click_found = lambda found, label, after_sleep=0: clicks.append((label, after_sleep))
+        self.assertTrue(task.tap_start_game())
+        self.assertEqual([('开始游戏', 1.0)], clicks)
+
+    def test_tap_start_game_skips_when_selected_character_is_current(self):
+        task = self._batch_task()
+        task.box_rel = lambda roi: None
+        task.refresh_frame_safe = lambda tries=2, interval=0.3, quiet=True: True
+        task.ocr_match = lambda text, box=None: SimpleNamespace(name='开始游戏')
+        task.is_gray_button = lambda found: True
+        task.sleep = lambda seconds: None
+        closed = []
+        task.close_char_panel = lambda: closed.append(1) or True
+        task.click_found = lambda *args, **kwargs: self.fail('灰按钮不该点')
+        self.assertTrue(task.tap_start_game())
+        self.assertEqual([1], closed)
+
+    def test_ocr_contains_accepts_merged_top_bar_text(self):
+        task = self._base_task()
+        task.ocr_texts = lambda roi: [('拍卖行商城冒险任务', None), ('角色', None)]
+        self.assertTrue(task.ocr_contains('商城', (0.45, 0.0, 0.55, 0.14)))
+        self.assertFalse(task.ocr_contains('活动', (0.45, 0.0, 0.55, 0.14)))
+
+    def test_wait_town_ready_accepts_merged_ocr_labels(self):
+        task = self._base_task()
+        task.box_rel = lambda roi: None
+        task.refresh_frame_safe = lambda tries=1, quiet=True: True
+        task.is_town = lambda: True
+        task.ocr_texts = lambda roi: ([('拍卖行商城冒险任务', None)] if roi[1] == 0.0
+                                      else [('角色打造冒险背包', None)])
+        self.assertTrue(task.wait_town_ready(timeout=2))
 
 
 class TestBatchSwitchSimulation(unittest.TestCase):

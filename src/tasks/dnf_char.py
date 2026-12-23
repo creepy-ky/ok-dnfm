@@ -22,6 +22,7 @@
 import difflib
 import os
 import re
+import time
 
 import numpy as np
 from ok import Icon
@@ -94,14 +95,15 @@ class DnfSwitchCharacterTask(DnfBaseTask):
 
     def open_char_panel(self, max_tries=3):
         for attempt in range(max_tries):
-            self.refresh_frame()
+            if not self.refresh_frame_safe(tries=2, interval=0.4, quiet=True):
+                self.sleep(0.5)
+                continue
             if self.is_char_panel():
                 return True
             if self.is_chat_open():
                 # 聊天面板会盖住左上角的「选角」按钮，先关掉
                 self.close_chat()
-                self.refresh_frame()
-                if self.is_char_panel():
+                if self.refresh_frame_safe(tries=2, interval=0.4, quiet=True) and self.is_char_panel():
                     return True
             if not self.is_town():
                 self.ensure_return_to_town(3)
@@ -113,12 +115,13 @@ class DnfSwitchCharacterTask(DnfBaseTask):
             if found is None:
                 self.log_warning('没找到「选角」按钮')
                 return False
-            self.click_found(found, '选角', after_sleep=1.6)
-            for _ in range(8):
-                self.sleep(0.5)
-                self.refresh_frame()
-                if self.is_char_panel():
+            self.click_found(found, '选角', after_sleep=0.6)
+            deadline = time.time() + 6.0
+            while time.time() < deadline:
+                self.check_stop()
+                if self.refresh_frame_safe(tries=1, quiet=True) and self.is_char_panel():
                     return True
+                self.sleep(0.3)
         self.log_warning('没能打开选角面板')
         # 把可能开着的面板关掉并回城，别把烂摊子留给后面的角色
         self.close_overlays()
@@ -146,13 +149,15 @@ class DnfSwitchCharacterTask(DnfBaseTask):
         """只保留汉字，去掉 OCR 噪声（字母、数字、标点）。"""
         return ''.join(char for char in (text or '') if '\u4e00' <= char <= '\u9fff')
 
-    def match_roster_index(self, text):
+    def match_roster_index(self, text, roster=None):
         """把 OCR 出来的昵称对到名单序号；容忍 OCR 错字（相似度 ≥ 0.6）。"""
         key = self.name_key(text)
         if len(key) < 2:
             return None
+        if roster is None:
+            roster = daily_state.load_roster() or []
         best_ratio, best_index = 0.0, None
-        for entry in daily_state.load_roster():
+        for entry in roster:
             name = self.name_key(entry.get('name'))
             if not name:
                 continue
@@ -210,7 +215,8 @@ class DnfSwitchCharacterTask(DnfBaseTask):
         row_tolerance = max(self.height * 0.05, 25)
         states = self.ocr_roi(MYSTIC_COLUMN_ROI, log=False)
         names = self.ocr_roi(NAME_COLUMN_ROI, log=False)
-        roster_names = daily_state.roster_names()
+        roster = daily_state.load_roster() or []
+        roster_names = [entry.get('name') or '' for entry in roster if entry.get('name')]
         rows = []
         for box in states:
             text = (box.name or '').replace(' ', '')
@@ -253,44 +259,72 @@ class DnfSwitchCharacterTask(DnfBaseTask):
             row['online'] = any(abs(y - row['y']) <= online_tolerance for y in online_ys)
             if not row['name']:
                 row['name'] = self.pick_name(names, row['y'], roster_names=roster_names)
-            row['index'] = self.match_roster_index(row['name'])
+            row['index'] = self.match_roster_index(row['name'], roster=roster)
         self.fill_row_indices(rows)
+        roster_name_by_index = {entry.get('index'): entry.get('name') or '' for entry in roster
+                                if entry.get('index') is not None}
         for row in rows:
             if not row['name'] and row.get('index') is not None:
-                row['name'] = daily_state.roster_name(row['index'])
+                row['name'] = roster_name_by_index.get(row['index'], '')
         return rows
 
     def click_row(self, row):
         # 名字交给下面那行 left_click 日志，避免同一个动作打两遍
-        self.click_relative(ROW_CLICK_X, row['y'] / self.height, after_sleep=1.0,
+        self.click_relative(ROW_CLICK_X, row['y'] / self.height, after_sleep=0.4,
                             name=f'角色 {row["name"] or "?"}')
 
-    def tap_start_game(self):
-        found = self.ocr_match('开始游戏', box=self.box_rel(START_GAME_ROI))
+    def tap_start_game(self, wait_ready=2.5):
+        """点底部「开始游戏」；按钮灰色说明选中的就是当前在线角色，关掉面板即可。
+
+        刚点完角色行时按钮可能还被上一屏的灰色状态盖着，所以这里抓新帧轮询一小会儿再判断。
+        """
+        deadline = time.time() + wait_ready
+        found = None
+        gray = False
+        while True:
+            self.check_stop()
+            if self.refresh_frame_safe(tries=2, interval=0.3, quiet=True):
+                found = self.ocr_match('开始游戏', box=self.box_rel(START_GAME_ROI))
+                if found is not None:
+                    gray = self.is_gray_button(found)
+                    if not gray:
+                        break
+            if time.time() >= deadline:
+                break
+            self.sleep(0.25)
         if found is None:
             self.log_warning('没找到「开始游戏」按钮')
             return False
-        if self.is_gray_button(found):
+        if gray:
             # 选中的就是当前在线角色，「开始游戏」是灰的，点了也不会切换
             self.log_info('选中的就是当前角色，无需切换')
             self.close_char_panel()
             return True
-        self.click_found(found, '开始游戏', after_sleep=2.0)
+        self.click_found(found, '开始游戏', after_sleep=1.0)
         return True
 
     def wait_town(self, timeout=45):
         """等角色加载进城镇，并等城镇按钮真正渲染出来。"""
-        waited = 0.0
-        while waited < timeout:
-            self.sleep(1.0)
-            waited += 1.0
+        started = time.time()
+        deadline = started + timeout
+        failures = 0
+        while time.time() < deadline:
             self.check_stop()
-            self.refresh_frame()
+            if not self.refresh_frame_safe(tries=1, quiet=True):
+                failures += 1
+                if failures == 1:
+                    self.log_warning('抓取游戏画面失败，继续等待进入城镇…')
+                self.sleep(0.5)
+                continue
+            failures = 0
+            waited = time.time() - started
             if self.is_town():
                 self.log_info(f'已进入城镇（等待 {waited:.0f}s）')
-                if not self.wait_town_ready(timeout=max(20.0 - waited, 6.0)):
+                remaining = min(max(timeout - waited, 10.0), 25.0)
+                if not self.wait_town_ready(timeout=remaining):
                     self.log_warning('进入城镇后界面仍未渲染完成，继续尝试')
                 return True
+            self.sleep(0.5)
         self.log_warning('等待进入城镇超时')
         return False
 
@@ -301,7 +335,6 @@ class DnfSwitchCharacterTask(DnfBaseTask):
         不是角色分页；角色多的时候只能在列表里上下滑。
         """
         self.swipe_relative(0.5, SCROLL_FROM_Y, 0.5, SCROLL_TO_Y, duration=0.5, settle_time=1.0)
-        self.refresh_frame()
         return True
 
     @staticmethod
@@ -311,21 +344,25 @@ class DnfSwitchCharacterTask(DnfBaseTask):
             return row['index']
         return row.get('name') or row.get('state') or ''
 
-    def scroll_to_top(self, max_swipes=8):
+    def scroll_to_top(self, max_swipes=None):
         """先把角色列表滑到最上面。
 
         面板打开时经常正停在当前角色那一行，只往下扫会漏掉上方的角色。
         """
+        if max_swipes is None:
+            max_swipes = max(8, len(daily_state.load_roster() or []) + 2)
         previous = None
         for _ in range(max_swipes):
-            self.refresh_frame()
+            self.check_stop()
+            if not self.refresh_frame_safe(tries=1, quiet=True):
+                self.sleep(0.4)
+                continue
             rows = self.scan_rows()
             names = tuple(row['name'] for row in rows)
             if previous is not None and names == previous:
                 return True
             previous = names
             self.swipe_relative(0.5, SCROLL_TO_Y, 0.5, SCROLL_FROM_Y, duration=0.5, settle_time=1.0)
-            self.refresh_frame()
         return True
 
     def shop_column_visible(self):
@@ -335,24 +372,36 @@ class DnfSwitchCharacterTask(DnfBaseTask):
     def ensure_shop_column(self, max_clicks=8):
         """切列页签，直到「神秘商店」列可见（列页签不对时「切换到可刷新角色」会找不到人）。"""
         for _ in range(max_clicks + 1):
-            self.refresh_frame()
+            if not self.refresh_frame_safe(tries=2, interval=0.4, quiet=True):
+                self.sleep(0.4)
+                continue
             if self.shop_column_visible():
                 return True
             self.click_relative(SHOP_PAGE_PREV[0], SHOP_PAGE_PREV[1], after_sleep=0.8,
                                 name='切列页签')
-        return self.shop_column_visible()
+        return self.refresh_frame_safe(tries=2, interval=0.4, quiet=True) and self.shop_column_visible()
 
-    def wait_scan_rows(self, attempts=12, interval=0.4):
+    def wait_scan_rows(self, attempts=12, interval=0.4, stable=2):
         """等选角列表加载出来。
 
         面板刚打开时标题、按钮先出现，角色行可能还在加载；这时 OCR 一行都认不到，
-        不能直接判定「没找到角色」，要轮询几秒等列表渲染完。
+        不能直接判定「没找到角色」，要轮询几秒等列表渲染完。角色行是一行行渲染的，
+        第一次扫到非空结果时可能只有一两行（曾出现首屏只认到 1 行），所以还要等连续
+        ``stable`` 次结果一致才算加载完成。
         """
+        previous = None
+        same = 0
         for attempt in range(attempts):
-            self.refresh_frame()
-            rows = self.scan_rows()
-            if rows:
-                return rows
+            if self.refresh_frame_safe(tries=1, quiet=True):
+                rows = self.scan_rows()
+                names = tuple((row.get('index'), row.get('name'), row.get('online')) for row in rows)
+                if rows and names == previous:
+                    same += 1
+                    if same >= stable:
+                        return rows
+                else:
+                    same = 1 if rows else 0
+                    previous = names if rows else None
             if attempt < attempts - 1:
                 self.sleep(interval)
         return []
@@ -368,7 +417,8 @@ class DnfSwitchCharacterTask(DnfBaseTask):
             if step == 0:
                 rows = self.wait_scan_rows()
             else:
-                self.refresh_frame()
+                if not self.refresh_frame_safe(tries=2, interval=0.4, quiet=True):
+                    break
                 rows = self.scan_rows()
             self.log_info(f'第 {step + 1} 屏识别到 {len(rows)} 行：'
                           + ', '.join(f'{row["name"] or "?"}={row["state"]}' for row in rows))
@@ -512,38 +562,69 @@ class DnfBatchDailyTask(DnfSwitchCharacterTask):
         return done
 
     # ------------------------------------------------------------------ 切换角色
-    def scan_for_character(self, index, name, max_scrolls=None):
-        """在选角面板里往下找名单序号 ``index`` 的那一行，找不到返回 ``None``。
+    @staticmethod
+    def _target_above(rows, index):
+        """当前屏能认出的角色序号全都大于目标序号 → 目标还在屏幕上方。"""
+        known = [row.get('index') for row in rows if row.get('index') is not None]
+        return bool(known) and min(known) > index
 
-        打开面板时当前在线角色在屏幕中间，下一个角色连同前 3 个角色都在可见区域，
-        所以先直接匹配当前屏幕，命中就不滚动列表；没命中再从当前位置往下翻屏，
-        翻到「这一屏和上一屏一模一样」就说明到底了。
+    def _scan_down_for_character(self, rows, index, name, max_scrolls):
+        """从当前屏往下找目标行；找不到返回 ``None``。"""
+        key = self.name_key(name)
+        previous = None
+        screen = 1
+        while True:
+            self.check_stop()
+            found = self._match_panel_row(rows, index, key)
+            if found is not None:
+                return found
+            if not rows:
+                return None
+            names = tuple(row.get('name') or '' for row in rows)
+            if names == previous:
+                return None
+            previous = names
+            if screen > max_scrolls:
+                return None
+            self.log_info(f'第 {screen} 屏没有 {daily_state.format_character(index, name)}，往下滑')
+            self.scroll_rows()
+            if not self.refresh_frame_safe(tries=2, interval=0.4, quiet=True):
+                self.sleep(0.4)
+                if not self.refresh_frame_safe(tries=2, interval=0.4, quiet=True):
+                    return None
+            rows = self.scan_rows()
+            screen += 1
+
+    def scan_for_character(self, index, name, max_scrolls=None):
+        """在选角面板里找名单序号 ``index`` 的那一行，找不到返回 ``None``。
+
+        打开面板时当前在线角色在屏幕中间，目标通常就在可见区域，先直接匹配当前屏幕；
+        如果当前屏能认出的序号全都比目标大，说明目标在上方，先滑到顶部再往下找；
+        往下找完还没找到（目标行序号没认出来时），再滑回顶部兜底找一遍。
         """
         if max_scrolls is None:
             roster_size = max(len(daily_state.load_roster() or []), 1)
             max_scrolls = min(16, max(3, roster_size // 3 + 2))
-        key = self.name_key(name)
-        previous = None
-        # 打开挑战进度时，当前在线的角色总在屏幕中间，名单里紧挨着的下一个角色
-        # 就在可见区域内；先直接看当前屏幕，命中就不滚动列表，没命中再从当前位置往下翻。
         rows = self.wait_scan_rows()
-        for step in range(max_scrolls + 1):
-            self.check_stop()
-            if step:
-                self.refresh_frame()
-                rows = self.scan_rows()
-            if not rows:
-                self.log_warning('选角面板里没有识别到任何角色行（昵称列和神秘商店列都没认出来）')
-            found = self._match_panel_row(rows, index, key)
-            if found is not None:
-                return found
-            names = tuple(row.get('name') or '' for row in rows)
-            if not rows or names == previous:
-                break
-            previous = names
-            self.log_info(f'第 {step + 1} 屏没有 {daily_state.format_character(index, name)}，往下滑')
-            self.scroll_rows()
-        return None
+        if not rows:
+            self.log_warning('选角面板里没有识别到任何角色行（昵称列和神秘商店列都没认出来）')
+            return None
+        label = daily_state.format_character(index, name)
+        started_at_top = False
+        if self._target_above(rows, index):
+            self.log_info(f'{label} 在当前屏幕上方的角色里，先滑到顶部')
+            self.scroll_to_top()
+            started_at_top = True
+            rows = self.wait_scan_rows()
+        found = self._scan_down_for_character(rows, index, name, max_scrolls)
+        if found is not None:
+            return found
+        if started_at_top:
+            return None
+        self.log_info(f'当前屏往下没找到 {label}，滑到顶部再找一遍')
+        self.scroll_to_top()
+        rows = self.wait_scan_rows()
+        return self._scan_down_for_character(rows, index, name, max_scrolls)
 
     @staticmethod
     def _match_panel_row(rows, index, key):
@@ -574,6 +655,10 @@ class DnfBatchDailyTask(DnfSwitchCharacterTask):
             self.log_warning(f'选角面板里没找到 {label}，跳过这个角色')
             return False
         self.log_info(f'切换到 {label}（面板 {row.get("name") or "?"}={row.get("state") or "?"}）')
+        if row.get('online'):
+            self.log_info(f'{label} 已是当前在线角色，无需切换')
+            self.close_char_panel()
+            return self.wait_town_ready(timeout=10)
         self.click_row(row)
         if not self.tap_start_game():
             return False
@@ -582,6 +667,7 @@ class DnfBatchDailyTask(DnfSwitchCharacterTask):
     # ------------------------------------------------------------------ 主流程
     def run(self):
         self.ensure_game_ready()
+        self._game_ready_verified = False
         processed = 0
         skipped = []
         try:
@@ -608,6 +694,7 @@ class DnfBatchDailyTask(DnfSwitchCharacterTask):
                                   '（设 DNFM_DRY_SWITCH=1 可连切换一起演练）')
                     continue
                 if not self.switch_to_character(target):
+                    self._game_ready_verified = False
                     switch_failures += 1
                     self.log_warning(f'切不到 {label}，先跳过（下次再跑会接着补）')
                     skipped.append(label)
@@ -619,6 +706,7 @@ class DnfBatchDailyTask(DnfSwitchCharacterTask):
                         break
                     continue
                 switch_failures = 0
+                self._game_ready_verified = True
                 daily_state.set_current_index(index)
                 processed += 1
                 self.log_info(f'===== [{processed}] {label} 开始跑日常：{labels} =====')
